@@ -102,7 +102,8 @@ class MainActivity : ComponentActivity() {
 }
 @Composable private fun PhotoPreview(id:String,size:Int,modifier:Modifier){
  val context=LocalContext.current
- val bitmap by produceState<Bitmap?>(null,id,size){value=withContext(Dispatchers.IO){runCatching{val volume=id.substringBeforeLast(':');val mediaId=id.substringAfterLast(':').toLong();val uri=android.content.ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume),mediaId);context.contentResolver.loadThumbnail(uri,Size(size,size),null)}.getOrNull()}}
+ var bitmap by remember(id,size){mutableStateOf<Bitmap?>(null)}
+ LaunchedEffect(id,size){bitmap=withContext(Dispatchers.IO){runCatching{val volume=id.substringBeforeLast(':');val mediaId=id.substringAfterLast(':').toLong();val uri=android.content.ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume),mediaId);context.contentResolver.loadThumbnail(uri,Size(size,size),null)}.getOrNull()}}
  val image=bitmap
  if(image!=null) Image(image.asImageBitmap(),contentDescription="사진 미리보기",modifier=modifier) else Box(modifier){Text("미리보기 없음",style=MaterialTheme.typography.bodySmall)}
 }
