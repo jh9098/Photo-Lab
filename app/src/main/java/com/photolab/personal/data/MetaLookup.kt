@@ -3,6 +3,7 @@ package com.photolab.personal.data
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
+import android.net.Uri
 import android.provider.MediaStore
 
 // Resolves display metadata (file name, folder, resolution, size, taken date) for group member IDs.
@@ -35,8 +36,14 @@ class MetaLookup(private val context: Context) {
         val volume = assetId.substringBeforeLast(':', "")
         val mediaId = assetId.substringAfterLast(':', "").toLongOrNull() ?: return null
         if (volume.isEmpty() || mediaId <= 0L) return null
-        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), mediaId)
-        val columns = arrayOf("_display_name", "width", "height", "_size", "datetaken", "date_modified", "relative_path", "bucket_display_name")
+        // Photos are indexed first; video IDs (DEV12) fall back to the Video collection with duration.
+        return queryCollection(resolver, MediaStore.Images.Media.getContentUri(volume), mediaId, video = false)
+            ?: queryCollection(resolver, MediaStore.Video.Media.getContentUri(volume), mediaId, video = true)
+    }
+
+    private fun queryCollection(resolver: ContentResolver, collection: Uri, mediaId: Long, video: Boolean): AssetDisplayMeta? {
+        val uri = ContentUris.withAppendedId(collection, mediaId)
+        val columns = arrayOf("_display_name", "width", "height", "_size", "datetaken", "date_modified", "relative_path", "bucket_display_name", "duration")
         resolver.query(uri, columns, null, null, null)?.use { c ->
             if (!c.moveToFirst()) return null
             fun str(name: String): String {
@@ -55,7 +62,8 @@ class MetaLookup(private val context: Context) {
                 width = long("width").toInt(),
                 height = long("height").toInt(),
                 bytes = long("_size"),
-                takenAt = taken
+                takenAt = taken,
+                durationMs = if (video) long("duration") else 0L
             )
         }
         return null

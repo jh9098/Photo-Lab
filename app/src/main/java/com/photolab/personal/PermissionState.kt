@@ -8,4 +8,7 @@ object PermissionPolicy {
   sdk < 33 && legacy -> PhotoScope.FULL
   else -> PhotoScope.DENIED
  }
+ // Video access is independent from photos: API 33+ needs READ_MEDIA_VIDEO, older versions use legacy READ_EXTERNAL_STORAGE.
+ // Denying it never blocks photo analysis.
+ fun videoResolve(sdk: Int, legacy: Boolean, video: Boolean): Boolean = if (sdk >= 33) video else legacy
 }

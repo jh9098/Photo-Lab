@@ -12,4 +12,8 @@ class PermissionPolicyTest {
  @Test fun android12NeedsLegacyGrant() { assertEquals(PhotoScope.DENIED, PermissionPolicy.resolve(32,false,true,true)) }
  @Test fun android10LegacyGrantIsFull() { assertEquals(PhotoScope.FULL, PermissionPolicy.resolve(29,true,false,false)) }
  @Test fun android10DeniedWithoutAnyGrant() { assertEquals(PhotoScope.DENIED, PermissionPolicy.resolve(29,false,false,false)) }
+ @Test fun android13VideoNeedsVideoGrant() { assertEquals(true, PermissionPolicy.videoResolve(33,false,true)); assertEquals(false, PermissionPolicy.videoResolve(33,true,false)) }
+ @Test fun android14VideoIgnoresLegacyAndPhotoGrants() { assertEquals(true, PermissionPolicy.videoResolve(34,false,true)); assertEquals(false, PermissionPolicy.videoResolve(34,true,false)) }
+ @Test fun android12VideoFollowsLegacyGrant() { assertEquals(true, PermissionPolicy.videoResolve(32,true,false)); assertEquals(false, PermissionPolicy.videoResolve(32,false,true)) }
+ @Test fun android10VideoFollowsLegacyGrant() { assertEquals(true, PermissionPolicy.videoResolve(29,true,false)); assertEquals(false, PermissionPolicy.videoResolve(29,false,false)) }
 }

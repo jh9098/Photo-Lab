@@ -39,7 +39,10 @@ fun SettingsScreen(
     backupOk: Boolean,
     trashMessage: String?,
     trashTone: BannerTone,
+    videoGranted: Boolean,
+    videoErrors: Int,
     onRequestPermission: () -> Unit,
+    onRequestVideoPermission: () -> Unit,
     onOpenSystemSettings: () -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
@@ -62,6 +65,7 @@ fun SettingsScreen(
             )
             InfoRow("원본 보호", "앱 임의·영구 삭제 없음")
             InfoRow("휴지통 이동", "사용자 승인 후 · 30일 내 복구 가능")
+            InfoRow("동영상 중복", if (videoGranted) "허용됨 · 사진과 함께 분석" else "꺼짐 · 사진만 분석")
             InfoRow("네트워크", "인터넷 권한 없음")
             if (scope != PhotoScope.FULL) {
                 FilledTonalButton(
@@ -70,6 +74,15 @@ fun SettingsScreen(
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text("사진 접근 권한 요청", fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (!videoGranted) {
+                FilledTonalButton(
+                    onClick = onRequestVideoPermission,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("동영상 접근 권한 허용", fontWeight = FontWeight.SemiBold)
                 }
             }
             OutlinedButton(
@@ -83,7 +96,7 @@ fun SettingsScreen(
 
         SectionCard(title = "분류 백업 & 복원") {
             Text(
-                text = "분석 결과와 보존 선택을 JSON 파일로 저장합니다. 앱을 다시 설치해도 재분석 없이 결과 탭에서 이어서 볼 수 있습니다.",
+                text = "분석 결과와 보존 선택, 유사 사진 삭제 체크, 동영상 중복 결과를 JSON 파일로 저장합니다. 앱을 다시 설치해도 재분석 없이 결과 탭에서 이어서 볼 수 있습니다.",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant
             )
@@ -124,7 +137,7 @@ fun SettingsScreen(
 
         SectionCard(title = "앱 정보") {
             InfoRow("버전", "v${AppInfo.VERSION_NAME} (${AppInfo.VERSION_CODE})")
-            InfoRow("분석 오류", "헤더 ${progress.errors} · 해시 $exactErrors · 시각 $visualErrors")
+            InfoRow("분석 오류", "헤더 ${progress.errors} · 해시 $exactErrors · 시각 $visualErrors · 동영상 $videoErrors")
             if (truncated) {
                 NoticeBanner("후보 한도 초과: 유사 결과가 일부 누락되었을 수 있습니다", BannerTone.WARNING)
             }

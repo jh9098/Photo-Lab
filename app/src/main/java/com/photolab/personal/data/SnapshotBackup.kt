@@ -10,7 +10,9 @@ data class AssetDisplayMeta(
     val width: Int = 0,
     val height: Int = 0,
     val bytes: Long = 0L,
-    val takenAt: Long? = null
+    val takenAt: Long? = null,
+    // DEV12: video duration in milliseconds (0 for photos). Optional "dur" key in backups.
+    val durationMs: Long = 0L
 )
 
 // Full export/import payload: snapshot metadata + groups + keep selections + display metadata.
@@ -58,6 +60,10 @@ object SnapshotBackup {
             append(", \"keep\": ").append(quote(group.recommended))
             append(", \"bytes\": ").append(longMap(group.bytes))
             append(", \"rev\": ").append(longMap(group.revisions))
+            // Optional DEV12 key: similar-photo groups (C) store explicit trash checks only.
+            if (group.type == "C" && group.trashIds.isNotEmpty()) {
+                append(", \"trash\": ").append(stringArray(group.ids.filter { it in group.trashIds }))
+            }
             append('}')
         }
         if (snapshot.groups.isNotEmpty()) append("\n  ")
@@ -78,6 +84,7 @@ object SnapshotBackup {
                 append(", \"width\": ").append(m.width)
                 append(", \"height\": ").append(m.height)
                 append(", \"bytes\": ").append(m.bytes)
+                if (m.durationMs > 0L) append(", \"dur\": ").append(m.durationMs)
                 if (m.takenAt != null) append(", \"takenAt\": ").append(m.takenAt)
                 append('}')
             }
@@ -110,7 +117,7 @@ object SnapshotBackup {
         for (item in groupsRaw) {
             val g = item as? Map<*, *> ?: return DecodeResult.Rejected("그룹 데이터가 손상되었습니다")
             val type = g["type"] as? String ?: return DecodeResult.Rejected("그룹 데이터가 손상되었습니다")
-            if (type != "A" && type != "B" && type != "C") return DecodeResult.Rejected("알 수 없는 그룹 유형입니다")
+            if (type != "A" && type != "B" && type != "C" && type != "V") return DecodeResult.Rejected("알 수 없는 그룹 유형입니다")
             val idsRaw = g["ids"] as? List<*> ?: return DecodeResult.Rejected("그룹 데이터가 손상되었습니다")
             if (idsRaw.size < 2 || idsRaw.size > MAX_IDS_PER_GROUP) return DecodeResult.Rejected("그룹 데이터가 손상되었습니다")
             val ids = ArrayList<String>(idsRaw.size)
@@ -139,9 +146,19 @@ object SnapshotBackup {
                     revisions[id] = number
                 }
             }
+            val trashIds = LinkedHashSet<String>()
+            val trashValue = g["trash"]
+            if (trashValue != null) {
+                val trashRaw = trashValue as? List<*> ?: return DecodeResult.Rejected("그룹 데이터가 손상되었습니다")
+                for (idValue in trashRaw) {
+                    val id = idValue as? String ?: return DecodeResult.Rejected("그룹 데이터가 손상되었습니다")
+                    // Only similar-photo groups use explicit checks; IDs outside the group are ignored.
+                    if (type == "C" && id in ids) trashIds.add(id)
+                }
+            }
             totalIds += ids.size
             if (totalIds > MAX_TOTAL_IDS) return DecodeResult.Rejected("사진 수가 너무 많습니다")
-            groups.add(ReviewGroup(type, ids, keep, bytes, revisions))
+            groups.add(ReviewGroup(type, ids, keep, bytes, revisions, trashIds))
         }
 
         val selections = HashMap<String, String>()
@@ -176,7 +193,12 @@ object SnapshotBackup {
                     is Long -> taken
                     else -> return DecodeResult.Rejected("메타데이터가 손상되었습니다")
                 }
-                meta[id] = AssetDisplayMeta(name, folder, width, height, bytes, takenAt)
+                val durationMs = when (val dur = m["dur"]) {
+                    null -> 0L
+                    is Long -> dur.coerceAtLeast(0L)
+                    else -> return DecodeResult.Rejected("메타데이터가 손상되었습니다")
+                }
+                meta[id] = AssetDisplayMeta(name, folder, width, height, bytes, takenAt, durationMs)
             }
         }
         return DecodeResult.Success(ReviewSnapshot(version, exportedAt, appVersion, groups, selections, meta))

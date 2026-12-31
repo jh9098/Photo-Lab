@@ -102,4 +102,132 @@ class TrashPolicyTest {
 
         assertEquals(emptyList<ReviewGroup>(), TrashPolicy.applyTrash(listOf(g1), ids))
     }
+
+    // ---- DEV12: similar photo (C) checkbox mode ----
+
+    @Test fun similarCheckboxModeDefaultsToZeroCandidates() {
+        val c = group("C", listOf("external_primary:10", "external_primary:11", "external_primary:12"), keep = "external_primary:10")
+        assertEquals(emptyList<String>(), TrashPolicy.groupCandidates(c, c.recommended))
+        assertEquals(emptyList<String>(), TrashPolicy.tabCandidates(listOf(c), "C") { it.recommended })
+        assertEquals(emptyList<String>(), TrashPolicy.checkedCandidates(listOf(c)))
+        assertTrue(TrashPolicy.isCheckboxType("C"))
+        assertFalse(TrashPolicy.isCheckboxType("A"))
+        assertFalse(TrashPolicy.isCheckboxType("B"))
+        assertFalse(TrashPolicy.isCheckboxType("V"))
+    }
+
+    @Test fun similarCheckboxReturnsOnlyCheckedIdsAndExcludesUncheckedGroups() {
+        val c1 = group("C", listOf("external_primary:10", "external_primary:11", "external_primary:12"), keep = "external_primary:10")
+        val c2 = group("C", listOf("external_primary:20", "external_primary:21"), keep = "external_primary:20")
+        val checked = c1.copy(trashIds = setOf("external_primary:11"))
+        val candidates = TrashPolicy.tabCandidates(listOf(checked, c2), "C") { it.recommended }
+        assertEquals(listOf("external_primary:11"), candidates)
+        assertEquals(listOf("external_primary:11"), TrashPolicy.checkedCandidates(listOf(checked, c2)))
+        // keepId is ignored in checkbox mode (even another member's ID).
+        assertEquals(listOf("external_primary:11"), TrashPolicy.groupCandidates(checked, "external_primary:12"))
+        assertEquals(emptyList<String>(), TrashPolicy.groupCandidates(c2, "external_primary:20"))
+        // Radio groups keep the keep-radio behavior even if trashIds were somehow populated.
+        val a = group("A").copy(trashIds = setOf(ids[1]))
+        assertEquals(listOf(ids[1], ids[2]), TrashPolicy.groupCandidates(a, ids[0]))
+    }
+
+    @Test fun similarCheckboxAllowsExplicitAllSelectionButNeverImplicit() {
+        val c = group("C", listOf("v:1", "v:2"), keep = "v:1")
+        assertEquals(emptyList<String>(), TrashPolicy.groupCandidates(c, "v:1"))
+        val all = c.copy(trashIds = setOf("v:1", "v:2"))
+        assertEquals(listOf("v:1", "v:2"), TrashPolicy.groupCandidates(all, "v:1"))
+        assertEquals(listOf("v:1"), TrashPolicy.groupCandidates(c.copy(trashIds = setOf("v:1")), "v:1"))
+        // Trashing one member of a 2-photo group leaves a single photo, so the group is dropped.
+        assertEquals(emptyList<ReviewGroup>(), TrashPolicy.applyTrash(listOf(c), listOf("v:1")))
+    }
+
+    @Test fun toggleTrashAddsRemovesAndIgnoresNonMembers() {
+        val c = group("C", listOf("v:1", "v:2", "v:3"), keep = "v:1")
+        val one = TrashPolicy.toggleTrash(c, "v:2")
+        assertEquals(setOf("v:2"), one.trashIds)
+        val two = TrashPolicy.toggleTrash(one, "v:3")
+        assertEquals(setOf("v:2", "v:3"), two.trashIds)
+        val back = TrashPolicy.toggleTrash(two, "v:2")
+        assertEquals(setOf("v:3"), back.trashIds)
+        val unknown = TrashPolicy.toggleTrash(back, "v:99")
+        assertTrue(unknown === back)
+    }
+
+    @Test fun applyTrashFiltersSimilarCheckboxState() {
+        val c = group("C", listOf("v:1", "v:2", "v:3"), keep = "v:1").copy(trashIds = setOf("v:2", "v:3"))
+        val updated = TrashPolicy.applyTrash(listOf(c), listOf("v:2"))
+        assertEquals(1, updated.size)
+        assertEquals(listOf("v:1", "v:3"), updated[0].ids)
+        assertEquals(setOf("v:3"), updated[0].trashIds)
+        assertEquals("C", updated[0].type)
+    }
+
+    // ---- DEV12: auto-continuation batch queue ----
+
+    @Test fun startQueueSplitsIntoBatchesAndContinuesAutomatically() {
+        val many = (1..250).map { "v:$it" }
+        val q = TrashPolicy.startQueue(many)!!
+        assertEquals(250, q.total)
+        assertEquals(3, q.batchesTotal)
+        assertEquals(0, q.batchesDone)
+        assertEquals((1..100).map { "v:$it" }, q.activeIds)
+        assertEquals(150, q.pendingIds.size)
+        assertEquals(250, q.remainingCount)
+        assertFalse(q.isLastBatch)
+
+        val afterFirst = TrashPolicy.nextBatch(q)
+        assertEquals(1, afterFirst.batchesDone)
+        assertEquals(100, afterFirst.completedIds.size)
+        assertEquals((101..200).map { "v:$it" }, afterFirst.activeIds)
+        assertEquals(50, afterFirst.pendingIds.size)
+        assertEquals(150, afterFirst.remainingCount)
+        assertFalse(afterFirst.isLastBatch)
+        assertEquals("1/3 배치 완료 · 다음 배치 진행 중 (남은 150장)", TrashPolicy.progressNotice(afterFirst))
+
+        val afterSecond = TrashPolicy.nextBatch(afterFirst)
+        assertEquals(2, afterSecond.batchesDone)
+        assertEquals(200, afterSecond.completedIds.size)
+        assertEquals((201..250).map { "v:$it" }, afterSecond.activeIds)
+        assertTrue(afterSecond.pendingIds.isEmpty())
+        assertTrue(afterSecond.isLastBatch)
+        assertEquals(50, afterSecond.remainingCount)
+
+        val done = TrashPolicy.nextBatch(afterSecond)
+        assertEquals(3, done.batchesDone)
+        assertEquals(250, done.completedIds.size)
+        assertTrue(done.activeIds.isEmpty())
+        assertTrue(done.pendingIds.isEmpty())
+        assertEquals(0, done.remainingCount)
+        assertEquals("총 250장 휴지통 이동 완료", TrashPolicy.completeNotice(done.completedIds.size))
+    }
+
+    @Test fun queueCancelStopsAndReportsCompletedCount() {
+        assertEquals("휴지통 이동이 취소되었습니다 · 사진은 그대로입니다", TrashPolicy.cancelNotice(0, 250))
+        val canceled = TrashPolicy.cancelNotice(100, 150)
+        assertTrue(canceled.contains("취소"))
+        assertTrue(canceled.contains("100장 완료"))
+        assertTrue(canceled.contains("150장 남음"))
+    }
+
+    @Test fun startQueueDeduplicatesSmallInputsAndHandlesEmpty() {
+        assertNull(TrashPolicy.startQueue(emptyList()))
+        val single = TrashPolicy.startQueue(listOf("v:1", "v:2", "v:1"))!!
+        assertEquals(2, single.total)
+        assertEquals(1, single.batchesTotal)
+        assertEquals(listOf("v:1", "v:2"), single.activeIds)
+        assertTrue(single.pendingIds.isEmpty())
+        assertTrue(single.isLastBatch)
+        assertEquals(1, TrashPolicy.batchCount(100))
+        assertEquals(2, TrashPolicy.batchCount(101))
+        assertEquals(0, TrashPolicy.batchCount(0))
+    }
+
+    @Test fun queueNoticeOnlyWhenOverLimit() {
+        assertNull(TrashPolicy.queueNotice(100))
+        assertNull(TrashPolicy.queueNotice(3))
+        val notice = TrashPolicy.queueNotice(250)!!
+        assertTrue(notice.contains("250"))
+        assertTrue(notice.contains("100장씩"))
+        assertTrue(notice.contains("3회"))
+    }
 }

@@ -27,6 +27,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -74,7 +76,8 @@ fun ResultsScreen(
     trashMessage: String?,
     trashTone: BannerTone,
     onStartScan: () -> Unit,
-    onTrash: (List<String>) -> Unit
+    onTrash: (List<String>) -> Unit,
+    onToggleTrash: (ReviewGroup, String) -> Unit
 ) {
     val rows = groups.filter { it.type == selectedType }
     Column(
@@ -94,17 +97,16 @@ fun ResultsScreen(
 
             val scopeFull = scope == PhotoScope.FULL
             val tabCandidates = TrashPolicy.tabCandidates(groups, selectedType) { group -> store.selected(group) }
-            val tabBatch = TrashPolicy.batch(tabCandidates)
-            val tabBytes = DisplayFormat.bytesForIds(tabBatch.ids, groups)
+            val tabBytes = DisplayFormat.bytesForIds(tabCandidates, groups)
             val tabLockedReason = TrashPolicy.lockedReason(sdkInt, scopeFull, archived, running)
             val tabCanRequest = TrashPolicy.canRequest(sdkInt, scopeFull, archived, running, tabCandidates.size)
             TrashBar(
+                type = selectedType,
                 candidateCount = tabCandidates.size,
-                batchCount = tabBatch.ids.size,
                 bytes = tabBytes,
                 canRequest = tabCanRequest,
                 lockedReason = tabLockedReason,
-                onClick = { onTrash(tabBatch.ids) }
+                onClick = { onTrash(tabCandidates) }
             )
 
             LazyColumn(
@@ -126,7 +128,8 @@ fun ResultsScreen(
                             scopeFull = scopeFull,
                             archived = archived,
                             running = running,
-                            onTrashGroup = onTrash
+                            onTrashGroup = onTrash,
+                            onToggleTrash = onToggleTrash
                         )
                     }
                 }
@@ -143,10 +146,11 @@ private fun SegmentedTabs(selected: String, groups: List<ReviewGroup>, onSelect:
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(scheme.surfaceVariant)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        listOf("A", "B", "C").forEach { type ->
+        // DEV12: 4 segments (A/B/C/V) stay inside a 390dp width without horizontal overflow.
+        listOf("A", "B", "C", "V").forEach { type ->
             val active = type == selected
             val count = groups.count { it.type == type }
             val container = if (active) scheme.primary else Color.Transparent
@@ -157,30 +161,32 @@ private fun SegmentedTabs(selected: String, groups: List<ReviewGroup>, onSelect:
                     .clip(RoundedCornerShape(14.dp))
                     .background(container)
                     .clickable { onSelect(type) }
-                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                    .padding(horizontal = 3.dp, vertical = 9.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = DisplayFormat.typeShortLabel(type),
                     color = content,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(3.dp))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(if (active) scheme.onPrimary.copy(alpha = 0.22f) else scheme.surface)
-                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
                 ) {
                     Text(
                         text = count.toString(),
                         color = if (active) scheme.onPrimary else scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -191,7 +197,8 @@ private fun SegmentedTabs(selected: String, groups: List<ReviewGroup>, onSelect:
 @Composable
 private fun SummaryBar(rows: List<ReviewGroup>, type: String) {
     val scheme = MaterialTheme.colorScheme
-    val reclaim = DisplayFormat.reclaimableBytes(rows)
+    val reclaim = DisplayFormat.reclaimableBytes(rows, type)
+    val checkboxMode = TrashPolicy.isCheckboxType(type)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -210,7 +217,12 @@ private fun SummaryBar(rows: List<ReviewGroup>, type: String) {
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "약 ${DisplayFormat.formatBytes(reclaim)} 확보 가능 · 원본 보존 기준",
+                text = if (checkboxMode) {
+                    val checked = rows.sumOf { group -> group.ids.count { it in group.trashIds } }
+                    "선택한 ${DisplayFormat.countLabel(checked)}장 · 약 ${DisplayFormat.formatBytes(reclaim)} 확보 가능"
+                } else {
+                    "약 ${DisplayFormat.formatBytes(reclaim)} 확보 가능 · 원본 보존 기준"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.primary,
                 fontWeight = FontWeight.SemiBold
@@ -221,14 +233,15 @@ private fun SummaryBar(rows: List<ReviewGroup>, type: String) {
 
 @Composable
 private fun TrashBar(
+    type: String,
     candidateCount: Int,
-    batchCount: Int,
     bytes: Long,
     canRequest: Boolean,
     lockedReason: String?,
     onClick: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val checkboxMode = TrashPolicy.isCheckboxType(type)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Button(
             onClick = onClick,
@@ -243,7 +256,12 @@ private fun TrashBar(
             )
         ) {
             Text(
-                text = if (candidateCount > 0) "현재 탭 정리 후보 ${DisplayFormat.countLabel(batchCount)}장 휴지통 이동" else "현재 탭 정리 후보 없음",
+                text = when {
+                    checkboxMode && candidateCount > 0 -> "선택한 ${DisplayFormat.countLabel(candidateCount)}장 휴지통 이동"
+                    checkboxMode -> TrashPolicy.CHECK_HINT
+                    candidateCount > 0 -> "전체 ${DisplayFormat.countLabel(candidateCount)}장 한 번에 휴지통 이동"
+                    else -> "정리 후보 없음"
+                },
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -252,13 +270,20 @@ private fun TrashBar(
         if (lockedReason != null) {
             Text(lockedReason, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
         } else if (candidateCount > 0) {
-            val notice = TrashPolicy.batchNotice(candidateCount)
+            val base = if (checkboxMode) {
+                "선택한 ${DisplayFormat.countLabel(candidateCount)}장 · 확보 예상 ${DisplayFormat.formatBytes(bytes)}"
+            } else {
+                "확보 예상 ${DisplayFormat.formatBytes(bytes)}"
+            }
+            val notice = TrashPolicy.queueNotice(candidateCount)
             Text(
-                text = if (notice != null) {
-                    "확보 예상 ${DisplayFormat.formatBytes(bytes)} · $notice"
-                } else {
-                    "확보 예상 ${DisplayFormat.formatBytes(bytes)} · ${TrashPolicy.RECOVER_HINT}"
-                },
+                text = if (notice != null) "$base · $notice" else "$base · ${TrashPolicy.RECOVER_HINT}",
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant
+            )
+        } else if (checkboxMode) {
+            Text(
+                text = "${TrashPolicy.CHECK_HINT} · 체크한 사진만 휴지통으로 이동합니다",
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant
             )
@@ -277,16 +302,19 @@ private fun GroupCard(
     scopeFull: Boolean,
     archived: Boolean,
     running: Boolean,
-    onTrashGroup: (List<String>) -> Unit
+    onTrashGroup: (List<String>) -> Unit,
+    onToggleTrash: (ReviewGroup, String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val checkboxMode = TrashPolicy.isCheckboxType(group.type)
+    val isVideo = group.type == "V"
     var keep by remember(group.key) {
-        mutableStateOf(if (persist && preview) store.selected(group) else group.recommended)
+        mutableStateOf(if (!checkboxMode && persist && preview) store.selected(group) else group.recommended)
     }
     var zoomId by remember(group.key) { mutableStateOf<String?>(null) }
     val folderLabels = group.ids.map { DisplayFormat.folderLabel(meta[it]?.folder) }.distinct()
     val folderText = if (folderLabels.size == 1) folderLabels[0] else "여러 폴더"
-    val reclaim = DisplayFormat.bytesExcept(group, keep)
+    val reclaim = if (checkboxMode) 0L else DisplayFormat.bytesExcept(group, keep)
     val candidates = TrashPolicy.groupCandidates(group, keep)
     val canTrash = TrashPolicy.canRequest(sdkInt, scopeFull, archived, running, candidates.size)
     val accent = typeColor(group.type)
@@ -312,22 +340,42 @@ private fun GroupCard(
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("확보 가능 ", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-                Text(
-                    text = DisplayFormat.formatBytes(reclaim),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = scheme.primary,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = " · ${DisplayFormat.fileName(meta[keep])} 보존",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+            if (checkboxMode) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("지울 사진 ", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                    Text(
+                        text = "${candidates.size}장 선택",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (candidates.isEmpty()) scheme.onSurfaceVariant else scheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = " · 보존 추천 ${DisplayFormat.fileName(meta[group.recommended])}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("확보 가능 ", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                    Text(
+                        text = DisplayFormat.formatBytes(reclaim),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = " · ${DisplayFormat.fileName(meta[keep])} 보존",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
             group.ids.forEach { id ->
                 MemberRow(
@@ -336,27 +384,45 @@ private fun GroupCard(
                     keep = keep,
                     meta = meta[id],
                     preview = preview,
+                    checkboxMode = checkboxMode,
+                    checked = id in group.trashIds,
+                    isVideo = isVideo,
                     onSelect = {
-                        keep = id
-                        if (persist) store.select(group, id)
+                        if (checkboxMode) {
+                            onToggleTrash(group, id)
+                        } else {
+                            keep = id
+                            if (persist) store.select(group, id)
+                        }
                     },
                     onZoom = { zoomId = id }
                 )
             }
             OutlinedButton(
-                onClick = { onTrashGroup(TrashPolicy.batch(candidates).ids) },
+                onClick = { onTrashGroup(candidates) },
                 enabled = canTrash,
                 modifier = Modifier.fillMaxWidth().height(44.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = scheme.tertiary,
+                    contentColor = if (checkboxMode) scheme.error else scheme.tertiary,
                     disabledContentColor = scheme.onSurfaceVariant
                 )
             ) {
                 Text(
-                    text = "나머지 ${candidates.size}장 휴지통 이동",
+                    text = when {
+                        checkboxMode && candidates.isEmpty() -> TrashPolicy.CHECK_HINT
+                        checkboxMode -> "선택한 ${candidates.size}장 휴지통 이동"
+                        else -> "나머지 ${candidates.size}장 휴지통 이동"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (checkboxMode) {
+                Text(
+                    text = "체크한 사진만 휴지통으로 이동합니다 · 보존 추천은 참고용입니다",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant
                 )
             }
         }
@@ -370,12 +436,15 @@ private fun GroupCard(
             keep = keep,
             meta = meta[currentZoom],
             preview = preview,
+            checkboxMode = checkboxMode,
+            checked = currentZoom in group.trashIds,
             onSwitch = { zoomId = it },
             onKeep = {
                 keep = currentZoom
                 if (persist) store.select(group, currentZoom)
                 zoomId = null
             },
+            onToggle = { onToggleTrash(group, currentZoom) },
             onDismiss = { zoomId = null }
         )
     }
@@ -388,14 +457,25 @@ private fun MemberRow(
     keep: String,
     meta: AssetDisplayMeta?,
     preview: Boolean,
+    checkboxMode: Boolean,
+    checked: Boolean,
+    isVideo: Boolean,
     onSelect: () -> Unit,
     onZoom: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val selected = id == keep
+    val selected = if (checkboxMode) checked else id == keep
     val recommended = id == group.recommended
-    val container = if (selected) scheme.primaryContainer else scheme.surfaceVariant.copy(alpha = 0.55f)
-    val border = if (selected) scheme.primary else scheme.outlineVariant
+    val container = when {
+        checkboxMode && checked -> scheme.errorContainer
+        !checkboxMode && selected -> scheme.primaryContainer
+        else -> scheme.surfaceVariant.copy(alpha = 0.55f)
+    }
+    val border = when {
+        checkboxMode && checked -> scheme.error
+        !checkboxMode && selected -> scheme.primary
+        else -> scheme.outlineVariant
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -418,7 +498,25 @@ private fun MemberRow(
                     .clickable(enabled = preview, onClick = onZoom)
             ) {
                 if (preview) {
-                    PhotoPreview(id, 256, Modifier.fillMaxSize())
+                    PhotoPreview(id, 256, Modifier.fillMaxSize(), isVideo = isVideo)
+                    if (isVideo) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.45f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.PlayArrow,
+                                    contentDescription = "동영상",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(
@@ -450,21 +548,39 @@ private fun MemberRow(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (recommended) Pill("보존 추천", scheme.primary.copy(alpha = 0.16f), scheme.primary)
-                    if (selected) Pill("보존 선택", scheme.secondaryContainer, scheme.onSecondaryContainer)
-                    if (!recommended && !selected) {
-                        Text("검토 후보", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    if (checkboxMode) {
+                        if (checked) Pill("삭제 선택", scheme.errorContainer, scheme.onErrorContainer)
+                        else if (!recommended) Text("검토 후보", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    } else {
+                        if (selected) Pill("보존 선택", scheme.secondaryContainer, scheme.onSecondaryContainer)
+                        if (!recommended && !selected) {
+                            Text("검토 후보", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
-            RadioButton(
-                selected = selected,
-                onClick = onSelect,
-                enabled = preview,
-                colors = RadioButtonDefaults.colors(
-                    selectedColor = scheme.primary,
-                    unselectedColor = scheme.outline
+            if (checkboxMode) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = { onSelect() },
+                    enabled = preview,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = scheme.error,
+                        uncheckedColor = scheme.outline,
+                        checkmarkColor = scheme.onError
+                    )
                 )
-            )
+            } else {
+                RadioButton(
+                    selected = selected,
+                    onClick = onSelect,
+                    enabled = preview,
+                    colors = RadioButtonDefaults.colors(
+                        selectedColor = scheme.primary,
+                        unselectedColor = scheme.outline
+                    )
+                )
+            }
         }
     }
 }
@@ -476,11 +592,15 @@ private fun ZoomDialog(
     keep: String,
     meta: AssetDisplayMeta?,
     preview: Boolean,
+    checkboxMode: Boolean,
+    checked: Boolean,
     onSwitch: (String) -> Unit,
     onKeep: () -> Unit,
+    onToggle: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val isVideo = group.type == "V"
     val others = group.ids.filter { it != zoomId }.take(6)
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -502,11 +622,30 @@ private fun ZoomDialog(
                         .fillMaxWidth()
                         .height(250.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(scheme.surfaceVariant),
+                        .background(scheme.surfaceVariant)
+                        .clickable(enabled = preview && checkboxMode) { onToggle() },
                     contentAlignment = Alignment.Center
                 ) {
                     if (preview) {
-                        PhotoPreview(zoomId, 1024, Modifier.fillMaxSize(), ContentScale.Fit)
+                        PhotoPreview(zoomId, 1024, Modifier.fillMaxSize(), ContentScale.Fit, isVideo = isVideo)
+                        if (isVideo) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.45f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PlayArrow,
+                                        contentDescription = "동영상",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
@@ -545,8 +684,15 @@ private fun ZoomDialog(
                         color = scheme.onSurfaceVariant
                     )
                 }
+                if (checkboxMode) {
+                    Text(
+                        text = if (checked) "삭제 후보로 체크됨 · 다시 누르면 해제됩니다" else "아직 체크되지 않았습니다 · 지우려면 아래 버튼을 누르세요",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (checked) scheme.error else scheme.onSurfaceVariant
+                    )
+                }
                 if (others.isNotEmpty() && preview) {
-                    Text("같은 그룹의 다른 사진", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                    Text("같은 그룹의 다른 항목", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         others.forEach { other ->
                             Box(
@@ -556,7 +702,7 @@ private fun ZoomDialog(
                                     .background(scheme.surfaceVariant)
                                     .clickable { onSwitch(other) }
                             ) {
-                                PhotoPreview(other, 128, Modifier.fillMaxSize())
+                                PhotoPreview(other, 128, Modifier.fillMaxSize(), isVideo = isVideo)
                             }
                         }
                     }
@@ -567,7 +713,15 @@ private fun ZoomDialog(
             TextButton(onClick = onDismiss) { Text("닫기", fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {
-            if (preview && zoomId != keep) {
+            if (preview && checkboxMode) {
+                TextButton(onClick = onToggle) {
+                    Text(
+                        text = if (checked) "선택 해제" else "지울 사진으로 선택",
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (checked) scheme.onSurfaceVariant else scheme.error
+                    )
+                }
+            } else if (preview && zoomId != keep) {
                 TextButton(onClick = onKeep) { Text("이 사진 보존", fontWeight = FontWeight.SemiBold) }
             }
         }

@@ -224,25 +224,27 @@ fun InfoRow(
 }
 
 // Loads a thumbnail from MediaStore by asset ID ("volume:mediaId"). Shows a soft placeholder while loading
-// or when the photo is unavailable.
+// or when the photo/video is unavailable. Video IDs resolve through the Video collection (loadThumbnail API 29+).
 @Composable
 fun PhotoPreview(
     id: String,
     sizePx: Int,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    isVideo: Boolean = false
 ) {
     val context = LocalContext.current
-    var bitmap by remember(id, sizePx) { mutableStateOf<Bitmap?>(null) }
-    var failed by remember(id, sizePx) { mutableStateOf(false) }
-    LaunchedEffect(id, sizePx) {
+    var bitmap by remember(id, sizePx, isVideo) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(id, sizePx, isVideo) { mutableStateOf(false) }
+    LaunchedEffect(id, sizePx, isVideo) {
         failed = false
         bitmap = withContext(Dispatchers.IO) {
             runCatching {
                 val volume = id.substringBeforeLast(':', "")
                 val mediaId = id.substringAfterLast(':', "").toLongOrNull() ?: return@runCatching null
                 if (volume.isEmpty() || mediaId <= 0L) return@runCatching null
-                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), mediaId)
+                val collection = if (isVideo) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume)
+                val uri = ContentUris.withAppendedId(collection, mediaId)
                 context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
             }.getOrNull()
         }

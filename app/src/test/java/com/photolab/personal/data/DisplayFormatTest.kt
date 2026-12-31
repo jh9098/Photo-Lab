@@ -1,6 +1,7 @@
 package com.photolab.personal.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -114,5 +115,26 @@ class DisplayFormatTest {
         assertEquals("완전", DisplayFormat.typeShortLabel("A"))
         assertEquals("변형", DisplayFormat.typeShortLabel("B"))
         assertEquals("유사", DisplayFormat.typeShortLabel("C"))
+    }
+
+    @Test fun videoTypeLabelsAndCheckedSimilarReclaimable() {
+        assertEquals("동영상 중복", DisplayFormat.typeLabel("V"))
+        assertEquals("동영상", DisplayFormat.typeShortLabel("V"))
+        val c = ReviewGroup("C", listOf("v:1", "v:2", "v:3"), "v:1", mapOf("v:1" to 100L, "v:2" to 200L, "v:3" to 300L))
+        val v = ReviewGroup("V", listOf("v:4", "v:5"), "v:4", mapOf("v:4" to 10L, "v:5" to 1000L))
+        // Similar photos default to zero reclaimable; only explicitly checked photos count.
+        assertEquals(0L, DisplayFormat.reclaimableBytes(listOf(c), "C"))
+        val checked = c.copy(trashIds = setOf("v:2"))
+        assertEquals(200L, DisplayFormat.reclaimableBytes(listOf(checked), "C"))
+        // Hero total includes video duplicates (all except recommended) and only checked similar photos.
+        assertEquals(1200L, DisplayFormat.reclaimableBytes(listOf(checked, v)))
+        assertEquals(1000L, DisplayFormat.reclaimableBytes(listOf(checked, v), "V"))
+    }
+
+    @Test fun metaLineShowsVideoDurationFirst() {
+        val meta = AssetDisplayMeta("VID.mp4", "DCIM/Camera/", 1920, 1080, 3_670_016L, null, 83_000L)
+        assertEquals("01:23 · 1920×1080 · 3.5 MB", DisplayFormat.metaLine(meta))
+        val long = AssetDisplayMeta("LONG.mp4", "", 3840, 2160, 1_288_490_189L, null, 3_723_000L)
+        assertTrue(DisplayFormat.metaLine(long).startsWith("1:02:03 · 3840×2160 · 1.20 GB"))
     }
 }

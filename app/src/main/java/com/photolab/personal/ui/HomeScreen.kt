@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.photolab.personal.PhotoScope
 import com.photolab.personal.ScanStage
@@ -58,7 +59,10 @@ fun HomeScreen(
     listNotice: String?,
     archived: Boolean,
     restored: Boolean,
+    videoGranted: Boolean,
+    videoNotice: String?,
     onRequestPermission: () -> Unit,
+    onRequestVideoPermission: () -> Unit,
     onStartScan: () -> Unit,
     onCancel: () -> Unit,
     onOpenResults: (String) -> Unit
@@ -86,6 +90,7 @@ fun HomeScreen(
         if (scope != PhotoScope.FULL) {
             PermissionCard(scope = scope, onRequestPermission = onRequestPermission)
         }
+        VideoCard(videoGranted = videoGranted, onRequestVideoPermission = onRequestVideoPermission)
         ScanCard(
             scope = scope,
             running = running,
@@ -98,6 +103,7 @@ fun HomeScreen(
             onCancel = onCancel
         )
         if (listNotice != null) NoticeBanner(listNotice, BannerTone.WARNING)
+        if (videoNotice != null) NoticeBanner(videoNotice, BannerTone.INFO)
         if (restored) NoticeBanner("백업에서 복원된 결과 · 사진이 바뀌었다면 다시 분석해 주세요", BannerTone.INFO)
         if (archived && !restored) NoticeBanner("이전 분석 기록 · 최신 상태 확인은 재분석 필요", BannerTone.WARNING)
         if (message.isNotBlank()) {
@@ -163,7 +169,7 @@ private fun HeroCard(
                         maxLines = 1
                     )
                     Text(
-                        text = "원본 보존 기준 · 대표 제외 용량",
+                        text = "원본 보존 · 직접 선택 기준 · 동영상 포함",
                         color = onHero.copy(alpha = 0.72f),
                         style = MaterialTheme.typography.labelSmall
                     )
@@ -192,8 +198,9 @@ private fun HeroCard(
                     tint = onHero
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("A", "B", "C").forEach { type ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // DEV12: 4 tiles (A/B/C/V) fit in a 390dp width.
+                listOf("A", "B", "C", "V").forEach { type ->
                     val rows = groups.filter { it.type == type }
                     val enabled = rows.isNotEmpty()
                     Surface(
@@ -205,34 +212,39 @@ private fun HeroCard(
                             .clickable(enabled = enabled) { onOpenResults(type) }
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Box(
                                     Modifier
-                                        .size(8.dp)
+                                        .size(6.dp)
                                         .clip(RoundedCornerShape(50))
                                         .background(heroTypeColor(type))
                                 )
                                 Text(
                                     text = DisplayFormat.typeShortLabel(type),
                                     color = onHero.copy(alpha = 0.86f),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                             Text(
                                 text = "${DisplayFormat.countLabel(rows.size)}그룹",
                                 color = onHero,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "${DisplayFormat.countLabel(rows.sumOf { it.ids.size })}장",
                                 color = onHero.copy(alpha = 0.72f),
-                                style = MaterialTheme.typography.labelSmall
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -271,6 +283,42 @@ private fun PermissionCard(scope: PhotoScope, onRequestPermission: () -> Unit) {
     }
 }
 
+// DEV12: video duplicate analysis is optional and independent — denying it never blocks photo analysis.
+@Composable
+private fun VideoCard(videoGranted: Boolean, onRequestVideoPermission: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    SectionCard(title = "동영상 중복 함께 분석") {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill(
+                text = if (videoGranted) "켜짐" else "꺼짐",
+                container = if (videoGranted) scheme.secondaryContainer else scheme.surfaceVariant,
+                content = if (videoGranted) scheme.onSecondaryContainer else scheme.onSurfaceVariant
+            )
+            Text(
+                text = if (videoGranted) "동영상 접근 권한 허용됨 · 분석할 때 같은 동영상 중복도 함께 찾습니다"
+                else "동영상 접근 권한을 허용하면 같은 동영상 중복도 찾습니다",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (!videoGranted) {
+            Text(
+                text = "허용하지 않아도 사진 분석은 그대로 정상 동작합니다.",
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant
+            )
+            FilledTonalButton(
+                onClick = onRequestVideoPermission,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("동영상 접근 권한 허용", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ScanCard(
     scope: PhotoScope,
@@ -291,6 +339,7 @@ private fun ScanCard(
                 ScanStage.HASHING -> "완전 중복 해시 검사 중"
                 ScanStage.PREPARING_VISUAL -> "유사 분석 준비 중"
                 ScanStage.VISUAL -> "유사 사진 분석 중"
+                ScanStage.VIDEO -> "동영상 중복 검사 중"
                 else -> "분석 중"
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -333,6 +382,15 @@ private fun ScanCard(
                     if (total > 0) DeterminateBar(stepDone.toFloat() / total.toFloat()) else IndeterminateBar()
                     Text(
                         "유사 분석 ${DisplayFormat.countLabel(stepDone)} / ${DisplayFormat.countLabel(total)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                ScanStage.VIDEO -> {
+                    val total = stepTotal.coerceAtLeast(0)
+                    if (total > 0) DeterminateBar(stepDone.toFloat() / total.toFloat()) else IndeterminateBar()
+                    Text(
+                        "동영상 검사 ${DisplayFormat.countLabel(stepDone)} / ${DisplayFormat.countLabel(total)}",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
                     )

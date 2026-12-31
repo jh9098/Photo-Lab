@@ -49,8 +49,12 @@ import com.photolab.personal.data.ReviewSnapshot
 import com.photolab.personal.data.ReviewStore
 import com.photolab.personal.data.SnapshotBackup
 import com.photolab.personal.data.TrashPolicy
+import com.photolab.personal.data.TrashQueueState
+import com.photolab.personal.data.VideoAnalyzer
+import com.photolab.personal.data.VideoResult
 import com.photolab.personal.data.VisualAnalyzer
 import com.photolab.personal.data.VisualResult
+import com.photolab.personal.data.toDisplayMeta
 import com.photolab.personal.ui.BannerTone
 import com.photolab.personal.ui.BrandHeader
 import com.photolab.personal.ui.HomeScreen
@@ -64,22 +68,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
-enum class ScanStage { IDLE, INDEXING, HASHING, PREPARING_VISUAL, VISUAL, DONE, CANCELLED, FAILED }
+enum class ScanStage { IDLE, INDEXING, HASHING, PREPARING_VISUAL, VISUAL, VIDEO, DONE, CANCELLED, FAILED }
 
 class MainActivity : ComponentActivity() {
     private var scope by mutableStateOf(PhotoScope.DENIED)
+    private var videoGranted by mutableStateOf(false)
     private var progress by mutableStateOf(IndexProgress())
     private var running by mutableStateOf(false)
     private var message by mutableStateOf("")
     private var job: Job? = null
     private var exact by mutableStateOf<ExactResult?>(null)
     private var visual by mutableStateOf<VisualResult?>(null)
+    private var video by mutableStateOf<VideoResult?>(null)
     private val reviews by lazy { ReviewStore(applicationContext) }
     private var groups by mutableStateOf<List<ReviewGroup>>(emptyList())
     private var meta by mutableStateOf<Map<String, AssetDisplayMeta>>(emptyMap())
     private var archived by mutableStateOf(false)
     private var restored by mutableStateOf(false)
     private var listNotice by mutableStateOf<String?>(null)
+    private var videoNotice by mutableStateOf<String?>(null)
     private var stage by mutableStateOf(ScanStage.IDLE)
     private var stepDone by mutableStateOf(0)
     private var stepTotal by mutableStateOf(0)
@@ -90,6 +97,7 @@ class MainActivity : ComponentActivity() {
     private var trashMessage by mutableStateOf<String?>(null)
     private var trashTone by mutableStateOf(BannerTone.INFO)
     private var pendingTrash: List<String>? = null
+    private var queueState by mutableStateOf<TrashQueueState?>(null)
 
     private val request = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh() }
 
@@ -102,15 +110,32 @@ class MainActivity : ComponentActivity() {
     }
 
     // OS confirmation dialog for MediaStore.createTrashRequest: only RESULT_OK changes our list.
+    // DEV12 auto-continuation: after an approved batch, the next batch's OS dialog opens automatically
+    // until every queued item is moved; a cancel stops the whole queue and reports what completed.
     private val trashRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val pending = pendingTrash
         pendingTrash = null
-        if (pending == null) return@registerForActivityResult
+        val queue = queueState
+        if (pending == null || queue == null) return@registerForActivityResult
         if (result.resultCode == Activity.RESULT_OK) {
             applyTrashed(pending)
+            val next = TrashPolicy.nextBatch(queue)
+            if (next.pendingIds.isEmpty()) {
+                queueState = null
+                trashTone = BannerTone.SUCCESS
+                trashMessage = "${TrashPolicy.completeNotice(next.completedIds.size)} · ${TrashPolicy.RECOVER_HINT}"
+            } else {
+                queueState = next
+                trashTone = BannerTone.INFO
+                trashMessage = "${TrashPolicy.progressNotice(next)} · ${TrashPolicy.RECOVER_HINT}"
+                launchTrashBatch(next)
+            }
         } else {
+            val completed = queue.completedIds.size
+            val remaining = (queue.total - completed).coerceAtLeast(0)
+            queueState = null
             trashTone = BannerTone.INFO
-            trashMessage = "휴지통 이동이 취소되었습니다 · 사진은 그대로입니다"
+            trashMessage = TrashPolicy.cancelNotice(completed, remaining)
         }
     }
 
@@ -121,12 +146,18 @@ class MainActivity : ComponentActivity() {
         granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
     )
 
+    private fun videoAllowed() = PermissionPolicy.videoResolve(
+        Build.VERSION.SDK_INT,
+        granted(Manifest.permission.READ_EXTERNAL_STORAGE),
+        granted(Manifest.permission.READ_MEDIA_VIDEO)
+    )
+
     private fun startScan() {
         if (running || scope == PhotoScope.DENIED) return
         val initial = scope
         groups = emptyList(); meta = emptyMap(); archived = false; restored = false
-        running = true; progress = IndexProgress(); message = ""; exact = null; visual = null; listNotice = null
-        trashMessage = null; backupMessage = null
+        running = true; progress = IndexProgress(); message = ""; exact = null; visual = null; video = null; listNotice = null
+        trashMessage = null; backupMessage = null; videoNotice = null
         stage = ScanStage.INDEXING; stepDone = 0; stepTotal = 0
         job = lifecycleScope.launch {
             try {
@@ -143,17 +174,41 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.Main) { stage = ScanStage.VISUAL; stepDone = done; stepTotal = total }
                 }
                 visual = visualResult
+                // DEV12: optional video duplicate scan. Video permission is independent from photos: a denied
+                // permission simply skips this stage and never fails the photo results.
+                var videoResult: VideoResult? = null
+                if (videoAllowed()) {
+                    stage = ScanStage.VIDEO; stepDone = 0; stepTotal = 0
+                    val result = VideoAnalyzer(applicationContext).analyze({ videoAllowed() }) { done, total ->
+                        withContext(Dispatchers.Main) { stage = ScanStage.VIDEO; stepDone = done; stepTotal = total }
+                    }
+                    videoResult = result
+                    if (result.permissionDenied) {
+                        videoNotice = "동영상 접근 권한이 변경되어 동영상 중복 분석을 건너뛰었습니다"
+                    }
+                }
+                video = videoResult
                 val newGroups = exactResult.groups.map { g ->
                     ReviewGroup("A", g.members.map { it.id }, g.keep.id, g.members.associate { it.id to it.bytes }, g.members.associate { it.id to it.revision })
                 } + visualResult.groups.map { g ->
                     ReviewGroup(g.type, g.members.map { it.id }, g.keep.id, g.members.associate { it.id to it.bytes }, g.members.associate { it.id to it.revision })
+                } + videoResult?.groups.orEmpty().map { g ->
+                    ReviewGroup("V", g.members.map { it.id }, g.keep.id, g.members.associate { it.id to it.bytes }, g.members.associate { it.id to it.revision })
                 }
                 groups = newGroups
-                listNotice = CollectionChangePolicy.notice(indexChanged, exactResult.listChanged, visualResult.listChanged)
+                listNotice = CollectionChangePolicy.notice(indexChanged, exactResult.listChanged, visualResult.listChanged || videoResult?.listChanged == true)
                 if (currentScope() != initial) throw SecurityException("권한 변경")
-                val displayMeta = withContext(Dispatchers.IO) {
-                    runCatching { MetaLookup(applicationContext).resolve(newGroups.flatMap { it.ids }.toSet()) }
-                        .getOrDefault(emptyMap<String, AssetDisplayMeta>())
+                val displayMeta = HashMap<String, AssetDisplayMeta>()
+                val photoIds = newGroups.filter { it.type != "V" }.flatMap { it.ids }.toSet()
+                if (photoIds.isNotEmpty()) {
+                    val resolved = withContext(Dispatchers.IO) {
+                        runCatching { MetaLookup(applicationContext).resolve(photoIds) }
+                            .getOrDefault(emptyMap<String, AssetDisplayMeta>())
+                    }
+                    displayMeta.putAll(resolved)
+                }
+                videoResult?.groups?.forEach { g ->
+                    g.members.forEach { member -> displayMeta[member.id] = member.toDisplayMeta() }
                 }
                 meta = displayMeta
                 if (SessionPolicy.canPersistResults(initial)) {
@@ -161,9 +216,9 @@ class MainActivity : ComponentActivity() {
                 }
                 stage = ScanStage.DONE
             } catch (e: CancellationException) {
-                groups = emptyList(); meta = emptyMap(); stage = ScanStage.CANCELLED; message = "분석 중단"; throw e
+                groups = emptyList(); meta = emptyMap(); video = null; stage = ScanStage.CANCELLED; message = "분석 중단"; throw e
             } catch (e: Exception) {
-                groups = emptyList(); meta = emptyMap(); stage = ScanStage.FAILED; message = FailureMessage.describe(e)
+                groups = emptyList(); meta = emptyMap(); video = null; stage = ScanStage.FAILED; message = FailureMessage.describe(e)
             } finally {
                 running = false
             }
@@ -179,6 +234,7 @@ class MainActivity : ComponentActivity() {
             progress = IndexProgress()
             exact = null
             visual = null
+            video = null
             stepDone = 0
             stepTotal = 0
             if (running) {
@@ -187,6 +243,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         scope = next
+        videoGranted = videoAllowed()
         if (SessionPolicy.clearsVisibleResults(next)) {
             groups = emptyList()
             meta = emptyMap()
@@ -194,6 +251,9 @@ class MainActivity : ComponentActivity() {
             restored = false
             trashMessage = null
             backupMessage = null
+            videoNotice = null
+            pendingTrash = null
+            queueState = null
         }
     }
 
@@ -205,6 +265,12 @@ class MainActivity : ComponentActivity() {
                 else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
         )
+    }
+
+    // Separate request so a video denial never touches photo permissions.
+    private fun askVideo() {
+        if (Build.VERSION.SDK_INT >= 33) request.launch(arrayOf(Manifest.permission.READ_MEDIA_VIDEO))
+        else ask()
     }
 
     override fun onResume() {
@@ -284,7 +350,10 @@ class MainActivity : ComponentActivity() {
                                     listNotice = listNotice,
                                     archived = archived,
                                     restored = restored,
+                                    videoGranted = videoGranted,
+                                    videoNotice = videoNotice,
                                     onRequestPermission = { ask() },
+                                    onRequestVideoPermission = { askVideo() },
                                     onStartScan = { startScan() },
                                     onCancel = { job?.cancel() },
                                     onOpenResults = { type ->
@@ -309,7 +378,8 @@ class MainActivity : ComponentActivity() {
                                     trashMessage = trashMessage,
                                     trashTone = trashTone,
                                     onStartScan = { startScan() },
-                                    onTrash = { ids -> requestTrash(ids) }
+                                    onTrash = { ids -> requestTrash(ids) },
+                                    onToggleTrash = { group, id -> toggleTrash(group, id) }
                                 )
                                 else -> SettingsScreen(
                                     scope = scope,
@@ -323,7 +393,10 @@ class MainActivity : ComponentActivity() {
                                     backupOk = backupOk,
                                     trashMessage = trashMessage,
                                     trashTone = trashTone,
+                                    videoGranted = videoGranted,
+                                    videoErrors = video?.errors ?: 0,
                                     onRequestPermission = { ask() },
+                                    onRequestVideoPermission = { askVideo() },
                                     onOpenSystemSettings = {
                                         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                                     },
@@ -339,18 +412,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---- Similar photo (C) explicit trash checkboxes ----
+
+    private fun toggleTrash(group: ReviewGroup, id: String) {
+        val toggled = TrashPolicy.toggleTrash(group, id)
+        if (toggled === group) return
+        val updated = groups.map { if (it.key == group.key) toggled else it }
+        if (updated == groups) return
+        groups = updated
+        val persistNow = SessionPolicy.canPersistResults(scope) && SessionPolicy.canPersistSelection(scope, archived)
+        if (persistNow) {
+            val snapshotGroups = updated
+            val snapshotMeta = meta
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { runCatching { reviews.save(snapshotGroups, snapshotMeta) } }
+            }
+        }
+    }
+
     // ---- Safe trash move (MediaStore.createTrashRequest, user-approved, restorable) ----
 
     private fun assetUri(assetId: String): Uri? {
         val volume = assetId.substringBeforeLast(':', "")
         val mediaId = assetId.substringAfterLast(':', "").toLongOrNull() ?: return null
         if (volume.isEmpty() || mediaId <= 0L) return null
-        return runCatching { ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), mediaId) }.getOrNull()
+        val collection = if (isVideoId(assetId)) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume)
+        return runCatching { ContentUris.withAppendedId(collection, mediaId) }.getOrNull()
     }
 
+    private fun isVideoId(assetId: String): Boolean = groups.any { it.type == "V" && assetId in it.ids }
+
     private fun requestTrash(ids: List<String>) {
-        val batch = TrashPolicy.batch(ids).ids
-        if (batch.isEmpty()) return
+        if (queueState != null) return
+        val unique = ids.distinct()
+        if (unique.isEmpty()) return
         val locked = TrashPolicy.lockedReason(Build.VERSION.SDK_INT, scope == PhotoScope.FULL, archived, running)
         if (locked != null) {
             trashTone = BannerTone.WARNING
@@ -362,18 +457,30 @@ class MainActivity : ComponentActivity() {
             trashMessage = TrashPolicy.LOCKED_API_MESSAGE
             return
         }
-        val validIds = ArrayList<String>(batch.size)
-        val uris = ArrayList<Uri>(batch.size)
-        for (id in batch) {
-            val uri = assetUri(id)
-            if (uri != null) {
-                validIds.add(id)
-                uris.add(uri)
-            }
-        }
-        if (uris.isEmpty()) {
+        val valid = unique.filter { assetUri(it) != null }
+        if (valid.isEmpty()) {
             trashTone = BannerTone.ERROR
             trashMessage = "휴지통으로 보낼 사진을 찾을 수 없습니다"
+            return
+        }
+        val queue = TrashPolicy.startQueue(valid) ?: return
+        queueState = queue
+        launchTrashBatch(queue)
+    }
+
+    private fun launchTrashBatch(queue: TrashQueueState) {
+        val validIds = ArrayList<String>(queue.activeIds.size)
+        val uris = ArrayList<Uri>(queue.activeIds.size)
+        for (id in queue.activeIds) {
+            val uri = assetUri(id) ?: continue
+            validIds.add(id)
+            uris.add(uri)
+        }
+        if (uris.isEmpty()) {
+            pendingTrash = null
+            queueState = null
+            trashTone = BannerTone.ERROR
+            trashMessage = "휴지통으로 보낼 항목을 찾을 수 없습니다"
             return
         }
         try {
@@ -383,6 +490,7 @@ class MainActivity : ComponentActivity() {
             trashRequest.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
         } catch (e: Exception) {
             pendingTrash = null
+            queueState = null
             trashTone = BannerTone.ERROR
             trashMessage = "휴지통 요청을 시작할 수 없습니다: ${e.message ?: e.javaClass.simpleName}"
         }
@@ -397,8 +505,6 @@ class MainActivity : ComponentActivity() {
             archived = false
             restored = false
         }
-        trashTone = BannerTone.SUCCESS
-        trashMessage = "${ids.size}장을 휴지통으로 이동했습니다 · ${TrashPolicy.RECOVER_HINT}"
         val persistNow = SessionPolicy.canPersistResults(scope) && SessionPolicy.canPersistSelection(scope, archived)
         if (persistNow) {
             val snapshotGroups = updated
@@ -475,6 +581,7 @@ class MainActivity : ComponentActivity() {
                             stage = ScanStage.IDLE
                             message = ""
                             listNotice = null
+                            videoNotice = null
                             trashMessage = null
                             withContext(Dispatchers.IO) { runCatching { reviews.restore(snapshot) } }
                             backupOk = true
@@ -491,6 +598,8 @@ class MainActivity : ComponentActivity() {
     private fun firstTypeWithGroups(list: List<ReviewGroup>): String =
         list.firstOrNull { it.type == "A" }?.type
             ?: list.firstOrNull { it.type == "B" }?.type
+            ?: list.firstOrNull { it.type == "C" }?.type
+            ?: list.firstOrNull { it.type == "V" }?.type
             ?: list.firstOrNull()?.type
             ?: "A"
 
@@ -522,10 +631,14 @@ class MainActivity : ComponentActivity() {
         progress = IndexProgress()
         exact = null
         visual = null
+        video = null
         message = ""
         listNotice = null
+        videoNotice = null
         backupMessage = null
         trashMessage = null
+        pendingTrash = null
+        queueState = null
         stepDone = 0
         stepTotal = 0
     }

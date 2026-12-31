@@ -81,18 +81,20 @@ fun PhotoLabTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composab
     )
 }
 
-// Accent colors for the three result types on light/dark surfaces.
+// Accent colors for the result types on light/dark surfaces.
 @Composable
 fun typeColor(type: String): Color = if (isSystemInDarkTheme()) {
     when (type) {
         "A" -> Color(0xFF7FB2FF)
         "B" -> Color(0xFFFFB45E)
+        "V" -> Color(0xFFC4B2FF)
         else -> Color(0xFF4FD6BE)
     }
 } else {
     when (type) {
         "A" -> Color(0xFF2E62D9)
         "B" -> Color(0xFFD97706)
+        "V" -> Color(0xFF6D4FD8)
         else -> Color(0xFF0F8A78)
     }
 }
@@ -101,5 +103,6 @@ fun typeColor(type: String): Color = if (isSystemInDarkTheme()) {
 fun heroTypeColor(type: String): Color = when (type) {
     "A" -> Color(0xFFB9D5FF)
     "B" -> Color(0xFFFFD08A)
+    "V" -> Color(0xFFD9CCFF)
     else -> Color(0xFF8AEBD9)
 }

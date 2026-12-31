@@ -10,7 +10,10 @@ data class ReviewGroup(
     val ids: List<String>,
     val recommended: String,
     val bytes: Map<String, Long>,
-    val revisions: Map<String, Long> = emptyMap()
+    val revisions: Map<String, Long> = emptyMap(),
+    // DEV12: similar-photo groups (C) use explicit checkboxes. Only IDs the user checked are here;
+    // default is empty (0 trash candidates). Radio groups (A/B/video) keep this empty.
+    val trashIds: Set<String> = emptySet()
 ) {
     val key: String get() = groupKey(type, ids, bytes, revisions)
 
@@ -76,7 +79,8 @@ class ReviewStore(context: Context) {
                 width = m.optInt("width", 0),
                 height = m.optInt("height", 0),
                 bytes = m.optLong("bytes", 0L),
-                takenAt = if (m.has("takenAt") && !m.isNull("takenAt")) m.optLong("takenAt") else null
+                takenAt = if (m.has("takenAt") && !m.isNull("takenAt")) m.optLong("takenAt") else null,
+                durationMs = m.optLong("dur", 0L)
             )
         }
         result
@@ -103,14 +107,17 @@ class ReviewStore(context: Context) {
                 g.bytes.forEach { (id, value) -> bytes.put(id, value) }
                 val revisions = JSONObject()
                 g.revisions.forEach { (id, value) -> revisions.put(id, value) }
-                array.put(
-                    JSONObject()
-                        .put("type", g.type)
-                        .put("ids", JSONArray(g.ids))
-                        .put("keep", g.recommended)
-                        .put("bytes", bytes)
-                        .put("rev", revisions)
-                )
+                val obj = JSONObject()
+                    .put("type", g.type)
+                    .put("ids", JSONArray(g.ids))
+                    .put("keep", g.recommended)
+                    .put("bytes", bytes)
+                    .put("rev", revisions)
+                // Optional DEV12 key: only similar-photo groups store explicit trash checks.
+                if (g.type == "C" && g.trashIds.isNotEmpty()) {
+                    obj.put("trash", JSONArray(g.ids.filter { it in g.trashIds }))
+                }
+                array.put(obj)
             }
             return array.toString()
         }
@@ -125,7 +132,18 @@ class ReviewStore(context: Context) {
                 val r = o.getJSONObject("rev")
                 r.keys().asSequence().associateWith { r.getLong(it) }
             } else emptyMap()
-            ReviewGroup(o.getString("type"), ids, o.getString("keep"), bytes, revisions)
+            val type = o.getString("type")
+            val trashIds = LinkedHashSet<String>()
+            if (type == "C" && o.has("trash")) {
+                val t = o.optJSONArray("trash")
+                if (t != null) {
+                    for (i in 0 until t.length()) {
+                        val id = t.optString(i, "")
+                        if (id in ids) trashIds.add(id)
+                    }
+                }
+            }
+            ReviewGroup(type, ids, o.getString("keep"), bytes, revisions, trashIds)
         }
 
         fun metaJson(meta: Map<String, AssetDisplayMeta>): String {
@@ -137,6 +155,7 @@ class ReviewStore(context: Context) {
                     .put("width", m.width)
                     .put("height", m.height)
                     .put("bytes", m.bytes)
+                if (m.durationMs > 0L) o.put("dur", m.durationMs)
                 if (m.takenAt != null) o.put("takenAt", m.takenAt)
                 root.put(id, o)
             }

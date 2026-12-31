@@ -158,4 +158,89 @@ class SnapshotBackupTest {
         assertRejected(deep, "JSON 형식")
         assertFalse(deep.isEmpty())
     }
+
+    // ---- DEV12: similar checkbox state, video groups, DEV11 legacy compatibility ----
+
+    private val cIds = listOf("external_primary:11", "external_primary:12", "external_primary:13")
+    private val vIds = listOf("external_primary:21", "external_primary:22")
+    private val groupC = ReviewGroup(
+        "C",
+        cIds,
+        cIds[0],
+        cIds.associateWith { 1_000_000L },
+        cIds.associateWith { 5L },
+        setOf(cIds[1], cIds[2])
+    )
+    private val groupV = ReviewGroup(
+        "V",
+        vIds,
+        vIds[0],
+        vIds.associateWith { 120_000_000L },
+        vIds.associateWith { 9L }
+    )
+
+    @Test fun roundTripPreservesSimilarTrashChecksVideoGroupsAndDuration() {
+        val videoMeta = mapOf(
+            vIds[0] to AssetDisplayMeta("VID_20261012_143155.mp4", "DCIM/Camera/", 1920, 1080, 120_000_000L, 1_791_792_660_000L, 83_000L),
+            vIds[1] to AssetDisplayMeta("VID_copy.mp4", "Download/", 1920, 1080, 120_000_000L, null, 83_000L)
+        )
+        val snap = ReviewSnapshot(
+            exportedAt = 1_800_000_000_001L,
+            appVersion = "0.1.0-dev12",
+            groups = listOf(groupA, groupC, groupV),
+            selections = mapOf(groupA.key to ids[1], groupV.key to vIds[1]),
+            meta = meta + videoMeta
+        )
+        val decoded = SnapshotBackup.decode(SnapshotBackup.encode(snap))
+        assertTrue(decoded is SnapshotBackup.DecodeResult.Success)
+        val s = (decoded as SnapshotBackup.DecodeResult.Success).snapshot
+        assertEquals(3, s.groups.size)
+        val c = s.groups.first { it.type == "C" }
+        assertEquals(setOf(cIds[1], cIds[2]), c.trashIds)
+        assertEquals(groupC.key, c.key)
+        val v = s.groups.first { it.type == "V" }
+        assertEquals(vIds, v.ids)
+        assertEquals(vIds[0], v.recommended)
+        assertEquals(groupV.key, v.key)
+        assertEquals(vIds[1], s.selections[groupV.key])
+        assertEquals(83_000L, s.meta[vIds[0]]?.durationMs)
+        assertEquals(83_000L, s.meta[vIds[1]]?.durationMs)
+        assertEquals(0L, s.meta[ids[0]]?.durationMs)
+        assertEquals("0.1.0-dev12", s.appVersion)
+    }
+
+    @Test fun decodesDev11LegacyBackupWithoutTrashVideoOrDurationKeys() {
+        val keyC = ReviewGroup.groupKey("C", listOf("a:1", "a:2"), mapOf("a:1" to 1L, "a:2" to 2L), emptyMap())
+        val legacy = """{"format":"photolab.review.backup","version":1,"exportedAt":1791792660000,"appVersion":"0.1.0-dev11","groups":[{"type":"A","ids":["a:1","a:2"],"keep":"a:1","bytes":{"a:1":1,"a:2":2}},{"type":"C","ids":["a:1","a:2"],"keep":"a:1","bytes":{"a:1":1,"a:2":2}}],"selections":{"$keyC":"a:2"},"meta":{"a:1":{"name":"IMG.jpg","folder":"DCIM/Camera/","width":100,"height":50,"bytes":1,"takenAt":123}}}"""
+        val decoded = SnapshotBackup.decode(legacy)
+        assertTrue(decoded is SnapshotBackup.DecodeResult.Success)
+        val s = (decoded as SnapshotBackup.DecodeResult.Success).snapshot
+        assertEquals(2, s.groups.size)
+        assertTrue(s.groups.all { it.trashIds.isEmpty() })
+        assertTrue(s.groups.all { it.revisions.isEmpty() })
+        assertEquals("a:2", s.selections[keyC])
+        assertEquals(0L, s.meta["a:1"]?.durationMs)
+        assertEquals("IMG.jpg", s.meta["a:1"]?.name)
+        // DEV11 similar groups load with zero explicit trash candidates (checkbox default).
+        assertEquals(emptyList<String>(), TrashPolicy.tabCandidates(s.groups, "C") { it.recommended })
+    }
+
+    @Test fun rejectsMalformedTrashAndDropsNonMemberOrNonSimilarChecks() {
+        val badType = """{"format":"photolab.review.backup","version":1,"groups":[{"type":"C","ids":["a:1","a:2"],"keep":"a:1","bytes":{"a:1":1,"a:2":2},"trash":"a:1"}]}"""
+        assertRejected(badType, "그룹 데이터")
+        val badElement = """{"format":"photolab.review.backup","version":1,"groups":[{"type":"C","ids":["a:1","a:2"],"keep":"a:1","bytes":{"a:1":1,"a:2":2},"trash":[1]}]}"""
+        assertRejected(badElement, "그룹 데이터")
+        val filtered = """{"format":"photolab.review.backup","version":1,"groups":[{"type":"C","ids":["a:1","a:2"],"keep":"a:1","bytes":{"a:1":1,"a:2":2},"trash":["a:2","a:2","a:9"]},{"type":"A","ids":["b:1","b:2"],"keep":"b:1","bytes":{"b:1":1,"b:2":2},"trash":["b:2"]}]}"""
+        val s = (SnapshotBackup.decode(filtered) as SnapshotBackup.DecodeResult.Success).snapshot
+        assertEquals(setOf("a:2"), s.groups[0].trashIds)
+        assertTrue(s.groups[1].trashIds.isEmpty())
+    }
+
+    @Test fun rejectsInvalidVideoDurationMetaAndClampsNegativeToZero() {
+        val badDur = """{"format":"photolab.review.backup","version":1,"groups":[{"type":"V","ids":["a:1","a:2"],"keep":"a:1","bytes":{"a:1":1,"a:2":2}}],"meta":{"a:1":{"name":"x","dur":"long"}}}"""
+        assertRejected(badDur, "메타데이터")
+        val negativeDur = """{"format":"photolab.review.backup","version":1,"groups":[{"type":"V","ids":["a:1","a:2"],"keep":"a:1","bytes":{"a:1":1,"a:2":2}}],"meta":{"a:1":{"name":"x","dur":-5}}}"""
+        val s = (SnapshotBackup.decode(negativeDur) as SnapshotBackup.DecodeResult.Success).snapshot
+        assertEquals(0L, s.meta["a:1"]?.durationMs)
+    }
 }

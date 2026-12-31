@@ -18,10 +18,15 @@ object DisplayFormat {
         else -> String.format(Locale.US, "%.2f GB", bytes.toDouble() / GB)
     }
 
-    // Original-keep basis: bytes of every group member except the recommended keep item.
+    // Original-keep basis for radio groups (A/B/video): bytes of every group member except the recommended keep item.
+    // Similar-photo groups (C) use explicit checkboxes, so only the checked trash IDs count as reclaimable.
     fun reclaimableBytes(groups: List<ReviewGroup>, type: String? = null): Long =
         groups.filter { type == null || it.type == type }.sumOf { group ->
-            group.ids.filter { it != group.recommended }.sumOf { id -> group.bytes[id] ?: 0L }
+            if (group.type == "C") {
+                group.ids.filter { it in group.trashIds }.sumOf { id -> group.bytes[id] ?: 0L }
+            } else {
+                group.ids.filter { it != group.recommended }.sumOf { id -> group.bytes[id] ?: 0L }
+            }
         }
 
     fun bytesExcept(group: ReviewGroup, keepId: String): Long =
@@ -37,6 +42,7 @@ object DisplayFormat {
         "A" -> "완전 중복"
         "B" -> "변형 중복"
         "C" -> "유사 사진"
+        "V" -> "동영상 중복"
         else -> "기타"
     }
 
@@ -44,6 +50,7 @@ object DisplayFormat {
         "A" -> "완전"
         "B" -> "변형"
         "C" -> "유사"
+        "V" -> "동영상"
         else -> "기타"
     }
 
@@ -125,7 +132,8 @@ object DisplayFormat {
 
     fun metaLine(meta: AssetDisplayMeta?): String {
         if (meta == null) return ""
-        val parts = ArrayList<String>(3)
+        val parts = ArrayList<String>(4)
+        if (meta.durationMs > 0L) parts.add(VideoCore.formatDuration(meta.durationMs))
         resolutionLabel(meta.width, meta.height).takeIf { it.isNotEmpty() }?.let { parts.add(it) }
         if (meta.bytes > 0L) parts.add(formatBytes(meta.bytes))
         formatDate(meta.takenAt).takeIf { it.isNotEmpty() }?.let { parts.add(it) }
