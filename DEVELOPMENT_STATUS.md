@@ -42,3 +42,21 @@ Source candidate packaged. Build and device acceptance BLOCKED(DEV08 시점). An
 - 회전·크롭·밝기 보정 매칭 미지원(합성 픽스처 한계 테스트로만 기록). 실제 갤러리 사진 정확도, Android ImageDecoder 경로 미검증.
 - `.github/workflows/android.yml` 개선안(push 트리거, 권한/삭제 API 안전 게이트, test-results 업로드)은 현재 연결된 GitHub App 권한에 `workflows` 쓰기 권한이 없어 저장소에 반영하지 못함. 기존 워크플로(수동 `workflow_dispatch`, unit test + lint + assembleDebug + artifact)는 그대로 동작.
 - 릴리스 서명 키·배포 서명 미구성(현재 debug 서명 APK).
+
+## DEV10
+상태: SOURCE_CANDIDATE / CI_BUILD_GREEN (S25 실기기 재검증 대기)
+실기기 버그(DEV09, `d888d90`, S25): `수집 완료: 9000장` → `헤더 확인 9000장 · 오류 0장 · 재사용 0장` → `해시 검사 830 / 830` 완료 직후 `분석 실패: IllegalStateException`으로 전체 분석 폐기.
+원인: (1) `ExactAnalyzer`/`VisualAnalyzer` 종료 시 전역 `MediaStore.getGeneration`/`getVersion` 스냅샷이 초기와 다르면 `error("사진 목록 변경: 다시 분석하세요")`로 IllegalStateException을 던져 9,000장 결과를 통째로 버림. Samsung One UI에서는 카톡 이미지·스크린샷·오디오·다운로드·갤러리 메타데이터 등 다른 앱의 MediaStore 변경만으로도 전역 세대가 올라감(해시 대상 사진이 바뀐 것이 아님). (2) `MainActivity` catch가 예외 클래스명만 표시해 원인 메시지를 숨김.
+수정:
+- 신규 `data/CollectionChangePolicy.kt`(순수 Kotlin): 볼륨 목록 변경(SD카드/볼륨 탈부착)만 `VOLUMES_CHANGED`로 중단, 볼륨 목록이 같고 version/generation만 바뀐 경우는 `PARTIAL_CHANGE`(경고)로 처리. 안내 문구 상수 `분석 중 사진 목록이 일부 변경됨 · 변경된 항목은 제외됨 · 필요 시 재분석`, 세 단계(index/exact/visual) 변동 플래그를 하나의 안내 문구로 합치는 `notice()`.
+- `data/ExactAnalyzer.kt`: 종료 시 전역 getGeneration/getVersion 불일치로 전체 폐기하던 검사 제거. 볼륨 목록이 바뀐 경우에만 `사진 저장 볼륨이 변경됨: 다시 분석하세요`로 중단. 해시 전/후 파일별 메타데이터(`_size`, `date_modified`, `generation_modified`, `generation_added`) 비교로 변경된 개별 파일을 계속 제외(기존 유지). `ExactResult.listChanged` 추가.
+- `data/VisualAnalyzer.kt`: 같은 전역 폐기 검사 제거, `VisualResult.listChanged` 추가. 이미지 1장 처리의 catch를 `CancellationException`(재던짐) → `SecurityException`(범위 재확인) → `Exception`(IOException·IllegalArgumentException·IllegalStateException·DecodeException 등)으로 넓혀 디코딩·파일 변경 실패는 개별 오류로 카운트 후 건너뛰기(전체 실패 방지).
+- `data/PhotoIndexer.kt`: 커밋 시 전역 generation/version 불일치로 트랜잭션을 롤백하던 검사 제거. 볼륨 목록 변경 시에만 중단하고, 그 외 변동은 `scan()`의 Boolean 반환(경고)으로 전달하며 인덱스는 정상 커밋. 파일별 fingerprint에 version이 포함되어 다음 스캔에서 해당 항목이 재검증됨.
+- `MainActivity.kt`: 단계별 상태 표시 정리 — `완전 중복 분석 중` → `해시 검사 X / Y` → `유사 분석 준비 중` → `유사 분석 X / Y` → `분석 완료`. `listNotice`를 홈·결과 탭에 표시. 실패 시 신규 `FailureMessage.describe(e)`로 `분석 실패: <e.message>`(없거나 공백이면 예외 클래스명, 줄바꿈 정리, 160자 초과 시 말줄임) 표시. 제목 `DEV10 · 읽기 전용 분석`, 버전 표기 `0.1.0-dev10`.
+- `app/build.gradle.kts`: versionCode 10, versionName 0.1.0-dev10.
+- 유지: 원본 삭제·수정 API 없음, INTERNET/쓰기 권한 없음, 권한 변경 시 중단(`checkScope()` → SecurityException), 인덱서 트랜잭션 직전 볼륨 목록·`checkScope()` 재확인, Room 스키마 변경 없음(version 2).
+검증: GitHub Actions `Photo Lab Android build` run 52944103982 (커밋 `6ae4d67`) `success` — JVM 단위 테스트 70개/10클래스 전부 PASS(신규 CollectionChangePolicyTest 8, FailureMessageTest 4), lintDebug 0 errors 12 warnings, assembleDebug·apksigner verify 통과.
+미완료/한계:
+- S25 실기기 재검증(9,000장 재분석 완료, 경고 문구 표시) 미실행.
+- 전역 generation 변동이 잦으면 결과가 최신 상태와 조금 다를 수 있어 경고 문구로 재분석을 안내함(개별 파일 단위 검증으로 변경된 항목은 배제).
+- VisualAnalyzer는 해시 전/후 메타데이터 비교 없이 디코딩 실패만 건너뜀(기존과 동일). 실제 갤러리 정확도·30,000장 성능·릴리스 서명 미검증.

@@ -46,3 +46,15 @@ JVM 단위 테스트 58개 / 8개 클래스 — 58 PASS, 0 failures, 0 skipped (
   - 밝기 +15% → 0.0 (< 0.97) — 노출 보정 미지원 확인.
 
 NOT_RUN / 미검증: S25 실기기 설치·전체/부분/철회 권한·UI·성능(30,000장)·중단·재개·강제 종료 복구, 실제 갤러리 사진 정확도, Android ImageDecoder 디코딩 경로, EXIF 회전 처리, 대량 메모리 실측, 릴리스 서명. 테스트 픽스처는 합성 이미지이며 위 항목의 통과를 의미하지 않음. standalone `tests/*.kt`(131 checks, DEV08)는 CI에서 실행되지 않으므로 위 JVM 테스트 수에 포함하지 않음.
+
+## DEV10
+실기기 재현(DEV09 `d888d90`, S25): `수집 완료: 9000장` → `헤더 확인 9000장 · 오류 0장` → `해시 검사 830 / 830` 직후 `분석 실패: IllegalStateException`으로 전체 분석 폐기. 원인은 ExactAnalyzer/VisualAnalyzer 종료 시 전역 `MediaStore.getGeneration` 불일치 검사(`error(...)` → IllegalStateException)와 MainActivity가 예외 클래스명만 표시한 것. DEV10에서 전역 generation/version 변동은 경고로 완화하고 볼륨 목록 변경 시에만 중단, 실패 메시지에 `e.message` 표시, 이미지별 디코딩 예외는 개별 건너뛰기로 수정.
+CI 실행: GitHub Actions `Photo Lab Android build` run 52944103982 (커밋 `6ae4d67`), `workflow_dispatch`, `conclusion: success`.
+- `gradle --no-daemon testDebugUnitTest assembleDebug lintDebug` 통과. lint 0 errors, 12 warnings(InlinedApi 2, OldTargetApi 등 기존 항목).
+- `apksigner verify` 통과, `APK_SHA256.txt` 생성, `PhotoLab-debug` artifact(`app-debug.apk` 22,928,955 bytes + `APK_SHA256.txt`, sha256 `4ad9a6daa10c0329e10bf67439ade4a7288be0e6da05335a1ef619a694c7dd45`) 업로드.
+- 빌드된 APK AndroidManifest 확인: `<uses-permission>`은 READ_EXTERNAL_STORAGE, READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED 3종뿐(INTERNET/쓰기/위치/오디오·비디오 없음). `android.permission.DUMP` 문자열은 `androidx.profileinstaller.ProfileInstallReceiver`의 `android:permission` 속성이며 요청 권한이 아님. 버전 문자열 `0.1.0-dev10`.
+JVM 단위 테스트 70개 / 10개 클래스 — 70 PASS, 0 failures, 0 skipped (CI HTML 리포트 기준):
+- 기존 58개(DEV09: PermissionPolicy 10, SessionPolicy 7, RevisionPolicy 6, ExactCore 9, VisualCore 6, SimilarCore 7, ReviewGroupKey 6, ImageFixture 7) + 신규 12개:
+  - CollectionChangePolicyTest 8: 변화 없음 → UNCHANGED(중단·경고 없음), generation만 변동 → PARTIAL_CHANGE(중단 아님), version만 변동 → PARTIAL_CHANGE(중단 아님), 볼륨 추가 → VOLUMES_CHANGED(중단), 볼륨 제거 → VOLUMES_CHANGED(중단), 볼륨 순서만 다름 → UNCHANGED, 단계별 변동 플래그 → 안내 문구 조합(모두 false면 null), 안내 문구 원문 일치.
+  - FailureMessageTest 4: 예외 메시지 포함(`분석 실패: …`), 메시지 없음/공백 → 예외 클래스명, 줄바꿈 공백 처리, 160자(`MAX_LENGTH`) 초과 시 말줄임.
+NOT_RUN / 미검증: S25 실기기 재검증(9,000장 분석 완료·경고 문구·재분석), 실제 MediaStore getGeneration/getVersion 동작과 볼륨 탈부착, Android ImageDecoder 예외 경로, 30,000장 성능, 릴리스 서명.
