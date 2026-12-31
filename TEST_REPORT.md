@@ -73,3 +73,21 @@ JVM 단위 테스트 97개 / 13개 클래스 — 97 PASS, 0 failures, 0 skipped 
 - `TrashPolicyTest` 8: 그룹 후보에서 보존(keep) 절대 제외, 탭 후보(선택 보존 기준·유형 필터), 중복 ID 제거, 100장 배치 상한·남은 장수·커스텀 한도, 배치 안내 문구(100 이하 null, 250장 안내), canRequest 조건(API 30+·전체 권한·비이력·비실행·후보>0), lockedReason 문구(API 29/부분 권한/이전 기록/분석 중), applyTrash(요청 ID만 제거·bytes/rev 정리·2장 미만 그룹 제거·보존이 제거되면 다음 멤버 승계·모두 제거 시 빈 목록).
 
 NOT_RUN / 미검증: S25 실기기 DEV11 설치·새 UI(홈/결과/설정·확대 다이얼로그)·백업 내보내기/재설치 후 복원·휴지통 이동 OS 확인창 승인/취소·보존 제외·갤러리 휴지통 복구·부분 권한 경계·30,000장 성능·릴리스 서명. `TrashPolicy`·`SnapshotBackup`·`DisplayFormat`은 JVM 순수 로직만 검증하며 Android SAF·MediaStore `createTrashRequest` 실제 동작은 미검증.
+
+## DEV12
+CI 실행: GitHub Actions `Photo Lab Android build` run 52958787540 (커밋 `9a2ba49`), `workflow_dispatch`, `conclusion: success`.
+- `gradle --no-daemon testDebugUnitTest assembleDebug lintDebug` 통과. lint **0 errors, 13 warnings**(기존 항목: InlinedApi, OldTargetApi, GradleDependency, allowBackup deprecated, MissingApplicationIcon 등).
+- `apksigner verify` 통과, `APK_SHA256.txt` 생성, `PhotoLab-debug` artifact(`app-debug.apk` 23,322,249 bytes, sha256 `fedf94da051f65f58155ba87a40ee2f9126a52c913dc7eacb07afcb7df85d08b`) 업로드.
+- 빌드된 APK AndroidManifest 권한 확인: `READ_EXTERNAL_STORAGE`(maxSdk 32), `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`(DEV12 신규), `READ_MEDIA_VISUAL_USER_SELECTED` 4종뿐. INTERNET, MANAGE_EXTERNAL_STORAGE, WRITE_EXTERNAL_STORAGE, ACCESS_NETWORK_STATE 없음. dex에 `createTrashRequest` 포함, `createDeleteRequest` 및 `ContentResolver.delete`/`File.delete` 없음. 버전 문자열 `0.1.0-dev12`.
+- 참고: 첫 CI 실행 52958454009(커밋 `da10584`)은 컴파일·단위 테스트 121개 PASS·assembleDebug 성공 후 lint 1 error(`MainActivity.launchTrashBatch`의 `createTrashRequest` 호출 앞에 API 30 가드가 같은 메서드에 없음 — NewApi)로 실패. 같은 메서드 시작에 `Build.VERSION.SDK_INT < 30` 가드 추가 후 재실행에서 green.
+
+JVM 단위 테스트 **121개 / 14개 클래스 — 121 PASS, 0 failures, 0 skipped** (CI HTML 리포트 기준): 기존 97개 + 신규 24개
+- (기존) PermissionPolicy 10, SessionPolicy 7, RevisionPolicy 6, ExactCore 9, VisualCore 6, SimilarCore 7, ReviewGroupKey 6, ImageFixture 7, CollectionChangePolicy 8, FailureMessage 4, DisplayFormat 10, SnapshotBackup 9, TrashPolicy 8.
+- **TrashPolicyTest +9 (총 17)**: 유사(C) 체크박스 기본 0장(그룹/탭/checkedCandidates) · 명시 체크한 ID만 후보·미체크 그룹 제외·라디오 유형(A/B/V) 동작 불변 · 전원 체크 시에도 명시 체크한 ID만(암묵 후보 없음)·2장 그룹 1장 휴지통 시 그룹 제거 · toggleTrash 추가/제거/비멤버 무시 · applyTrash 후 trashIds 필터 · 연속 배치 큐(250장 → 3배치, active/pending/completed, `1/3 배치 완료 · 다음 배치 진행 중 (남은 150장)`, `총 250장 휴지통 이동 완료`) · 취소 안내(0장/100장 완료·150장 남음) · startQueue 중복 제거·빈 입력 null·batchCount 경계 · queueNotice 100 이하 null/250장 3회 안내.
+- **VideoCoreTest 5 (신규 클래스)**: 동일 크기 1차 후보 필터(양수·2개 이상만, 0바이트 제외) · 크기+SHA-256 동일만 그룹(같은 해시 다른 크기 비그룹, potentialBytes, revision 전달) · 보존 추천 우선순위(메타 완전 > DCIM/Camera > 최신 촬영일 > 안정 ID) · 재생 길이 포맷(`00:00`, `00:59`, `01:00`, `01:23`, `03:05`, `1:00:00`, `1:02:03`, `12:34:56`) · 동영상 표시 메타(길이·해상도·용량 형식, 촬영일 없으면 수정일 폴백, metaLine 길이 우선).
+- **SnapshotBackupTest +4 (총 13)**: C `trashIds`·동영상(V) 그룹·길이 메타(`dur`) JSON 왕복 및 groupKey 재현 · DEV11 레거시 백업(`trash`/`dur`/`V` 없음) 안전 로드(빈 체크 세트·길이 0·기존 선택 유지, C 후보 0장) · 잘못된 `trash` 타입/원소 거절 및 비멤버·비유사 그룹 체크 무시 · 잘못된 `dur` 타입 거절·음수 0 보정.
+- **DisplayFormatTest +2 (총 12)**: 동영상 유형 라벨(`동영상 중복`/`동영상`) · C 확보 가능 용량은 체크한 사진만·Hero 합계에 V 포함(대표 제외) · metaLine 동영상 길이 우선(`01:23 · 1920×1080 · 3.5 MB`, `1:02:03 · 3840×2160 · 1.20 GB`).
+- **PermissionPolicyTest +4 (총 14)**: videoResolve 경계(API 33+는 READ_MEDIA_VIDEO만, 32 이하는 legacy 권한, 34에서 legacy/사진 권한 무시).
+
+NOT_RUN / 미검증: S25 실기기 DEV12 설치·동영상 권한 허용/거부/철회·동영상 중복 실제 검출·해시 성능, 4칸 세그먼트 실측, 유사 체크박스 토글·확대 다이얼로그 토글·백업/복원 왕복, 100장 초과 연속 배치 OS 확인창 자동 진행/중간 취소, 동영상 휴지통 이동·갤러리 복구, 30,000장 성능, 릴리스 서명. VideoCore/VideoAnalyzer의 순수 로직만 JVM으로 검증하며 Android MediaStore 영상 쿼리·`loadThumbnail`·`createTrashRequest` 실제 동작은 미검증.
+- S25 실기기 DEV11 실사용 피드백: `"중복은 확실히 잘된다.그리고 100개씩이네 한번에 삭제도넣자. 변형도좋네. 유사는 지울걸 고르게해야할것같기도해. 동영상도 중복찾기잇어야할듯해. 그리고 일반파일도 중복찾기잇어야할듯"` — 완전/변형 중복 동작 확인, DEV12에서 유사 체크박스·연속 휴지통·동영상 중복 반영, 일반 파일 SAF 중복은 DEV13 예정.
