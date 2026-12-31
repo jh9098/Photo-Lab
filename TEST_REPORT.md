@@ -58,3 +58,18 @@ JVM 단위 테스트 70개 / 10개 클래스 — 70 PASS, 0 failures, 0 skipped 
   - CollectionChangePolicyTest 8: 변화 없음 → UNCHANGED(중단·경고 없음), generation만 변동 → PARTIAL_CHANGE(중단 아님), version만 변동 → PARTIAL_CHANGE(중단 아님), 볼륨 추가 → VOLUMES_CHANGED(중단), 볼륨 제거 → VOLUMES_CHANGED(중단), 볼륨 순서만 다름 → UNCHANGED, 단계별 변동 플래그 → 안내 문구 조합(모두 false면 null), 안내 문구 원문 일치.
   - FailureMessageTest 4: 예외 메시지 포함(`분석 실패: …`), 메시지 없음/공백 → 예외 클래스명, 줄바꿈 공백 처리, 160자(`MAX_LENGTH`) 초과 시 말줄임.
 NOT_RUN / 미검증: S25 실기기 재검증(9,000장 분석 완료·경고 문구·재분석), 실제 MediaStore getGeneration/getVersion 동작과 볼륨 탈부착, Android ImageDecoder 예외 경로, 30,000장 성능, 릴리스 서명.
+- S25 실기기 실측(DEV10 `21f4bda`, run `52944613047`): `수집 완료: 9001장` · `헤더 확인 9001장 · 오류 0장 · 재사용 0장` · 약 4분(19:11~19:15 KST) · 배터리 42%→40%. 경고 문구 정상 동작(`분석 중 사진 목록이 일부 변경됨 · 변경된 항목은 제외됨 · 필요 시 재분석`). 검출 결과: 완전 중복 389그룹 / 778장, 변형 중복 82그룹 / 207장, 유사 사진 344그룹 / 817장 (총 815그룹 / 1,802장). 결과 탭 UI 실측: 사진 썸네일·보존 선택 정상 노출, 단 `external_primary:19032` 등 ID만 노출되어 가독성 개선 필요 확인(→ DEV11).
+
+## DEV11
+CI 실행: GitHub Actions `Photo Lab Android build` run 52949618776 (커밋 `4e6c845`), `workflow_dispatch`, `conclusion: success`.
+- `gradle --no-daemon testDebugUnitTest assembleDebug lintDebug` 통과. lint **0 errors, 12 warnings**(기존 항목: InlinedApi 2, OldTargetApi, GradleDependency 7, allowBackup deprecated, MissingApplicationIcon).
+- `apksigner verify` 통과, `APK_SHA256.txt` 생성, `PhotoLab-debug` artifact(`app-debug.apk` 23,223,925 bytes, sha256 `4333218a9f68352dbe8384b9bae802ab71dbc52fa1e053621e5540c3b694d43e`) 업로드.
+- 빌드된 APK AndroidManifest 확인: `<uses-permission>`은 READ_EXTERNAL_STORAGE, READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED 3종뿐(INTERNET/쓰기/네트워크/전체 파일 없음). 버전 문자열 `0.1.0-dev11`. APK 내 `createTrashRequest` 포함, `createDeleteRequest` 없음. 소스에 `ContentResolver.delete`·`File.delete` 등 영구 삭제 API 없음(정적 grep).
+- 참고: 첫 CI 실행(52949077450, `4776190`)은 컴파일 오류 1건(`ResultsScreen` 확대 다이얼로그 콜백 파라미터), 두 번째(52949295435, `53a359a`)는 신규 테스트 기대값 3건 불일치로 실패 → 수정 후 세 번째에서 green.
+
+JVM 단위 테스트 97개 / 13개 클래스 — 97 PASS, 0 failures, 0 skipped (CI HTML 리포트 기준): 기존 70개 + 신규 27개
+- `DisplayFormatTest` 10: 용량 포맷(B/KB/MB/GB 경계, 0·음수), 확보 가능 용량 합산(대표 제외·유형 필터), 선택 보존 기준 용량, ID별 용량 합(중복 제거·누락 무시), 폴더 라벨 19종(카메라/카카오톡/스크린샷/다운로드/왓츠앱/인스타그램/스냅챗/텔레그램/밴드/사진/문서/동영상/DCIM/기타/긴 이름 말줄임), 날짜·시간 포맷(타임존 일자 경계), 백업 파일명 스탬프, 메타 한 줄·파일명 표기.
+- `SnapshotBackupTest` 9: JSON 왕복(그룹 키·rev·선택·메타 보존), rev/메타 없는 레거시 그룹 수용과 groupKey 재현, 빈 파일·비JSON·배열·타 앱 파일·그룹 없음 거절, 버전 누락/문자열/미지원 거절, 손상 그룹(keep 불일치·중복 ID·단일 멤버·bytes 누락/음수·알 수 없는 유형·비문자열 ID·잘못된 rev) 거절, 알 수 없는/멤버 아닌 선택 무시, 잘못된 타입의 선택·메타·takenAt 거절, 제어문자·따옴표·역슬래시 이스케이프 왕복, 깊은 중첩 거절.
+- `TrashPolicyTest` 8: 그룹 후보에서 보존(keep) 절대 제외, 탭 후보(선택 보존 기준·유형 필터), 중복 ID 제거, 100장 배치 상한·남은 장수·커스텀 한도, 배치 안내 문구(100 이하 null, 250장 안내), canRequest 조건(API 30+·전체 권한·비이력·비실행·후보>0), lockedReason 문구(API 29/부분 권한/이전 기록/분석 중), applyTrash(요청 ID만 제거·bytes/rev 정리·2장 미만 그룹 제거·보존이 제거되면 다음 멤버 승계·모두 제거 시 빈 목록).
+
+NOT_RUN / 미검증: S25 실기기 DEV11 설치·새 UI(홈/결과/설정·확대 다이얼로그)·백업 내보내기/재설치 후 복원·휴지통 이동 OS 확인창 승인/취소·보존 제외·갤러리 휴지통 복구·부분 권한 경계·30,000장 성능·릴리스 서명. `TrashPolicy`·`SnapshotBackup`·`DisplayFormat`은 JVM 순수 로직만 검증하며 Android SAF·MediaStore `createTrashRequest` 실제 동작은 미검증.

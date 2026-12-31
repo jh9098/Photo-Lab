@@ -60,3 +60,24 @@ Source candidate packaged. Build and device acceptance BLOCKED(DEV08 시점). An
 - S25 실기기 재검증(9,000장 재분석 완료, 경고 문구 표시) 미실행.
 - 전역 generation 변동이 잦으면 결과가 최신 상태와 조금 다를 수 있어 경고 문구로 재분석을 안내함(개별 파일 단위 검증으로 변경된 항목은 배제).
 - VisualAnalyzer는 해시 전/후 메타데이터 비교 없이 디코딩 실패만 건너뜀(기존과 동일). 실제 갤러리 정확도·30,000장 성능·릴리스 서명 미검증.
+- S25 실기기 실측(DEV10 `21f4bda`, run `52944613047`): `수집 완료: 9001장` · `헤더 확인 9001장 · 오류 0장 · 재사용 0장` · 약 4분(19:11~19:15 KST) · 배터리 42%→40%. 경고 문구 정상 동작(`분석 중 사진 목록이 일부 변경됨 · 변경된 항목은 제외됨 · 필요 시 재분석`). 검출 결과: 완전 중복 **389그룹 / 778장**, 변형 중복 **82그룹 / 207장**, 유사 사진 **344그룹 / 817장** (총 **815그룹 / 1,802장**). 결과 탭에서 사진 썸네일·보존 선택 정상 노출, 단 `external_primary:19032` 등 ID만 노출되어 가독성 개선 필요 확인 → DEV11에서 해결.
+
+## DEV11
+상태: SOURCE_CANDIDATE / CI_BUILD_GREEN (S25 실기기 DEV11 검증 대기)
+구현:
+- **UI/UX 전면 리디자인** (Compose Material 3, 다크/라이트 시스템 테마): `ui/Theme.kt`, `ui/Components.kt`, `ui/HomeScreen.kt`, `ui/ResultsScreen.kt`, `ui/SettingsScreen.kt`로 UI 컴포넌트 분리, `MainActivity.kt`는 상태·분석 실행·SAF·휴지통 요청 담당.
+  - 상단 브랜드 헤더: `Photo Lab` + `읽기 전용` 뱃지 + `v0.1.0-dev11`.
+  - 홈 탭: Hero 요약 카드(확보 가능 용량 강조, 상태 배지, 수집 사진/정리 후보, A·B·C 3칸 타일 — 탭하면 해당 결과 유형으로 이동), 큰 액션 버튼(`사진 목록 분석`/`다시 분석`/`중단`), 단계별 프로그레스 바(`사진 목록 수집 중` → `해시 검사 X / Y` → `유사 분석 X / Y`), 경고·오류·정보 배너 카드(`BannerTone`), 권한 안내 카드.
+  - 결과 탭: `완전`/`변형`/`유사` 세그먼트 탭(선택 강조 + 그룹 수 배지), 상단 요약 바(`N그룹 · M장`, `약 X.X GB 확보 가능 · 원본 보존 기준`), 그룹 카드(유형·폴더 뱃지, `확보 가능` 용량 + 보존 파일명, 멤버별 라운드 썸네일 72dp, 파일명, `해상도 · 용량 · 촬영일`, `보존 추천`/`보존 선택` 뱃지, 라디오 선택), 탭 시 확대 비교 다이얼로그(같은 그룹 다른 사진 전환·`이 사진 보존`).
+  - 설정 탭: 권한·보호 카드(임의/영구 삭제 없음, 사용자 승인 휴지통·30일 복구, 인터넷 권한 없음), 분류 백업 & 복원 카드, 앱 정보 카드(버전 `v0.1.0-dev11 (11)`, 분석 오류, 기록 초기화).
+- **사람 친화 메타데이터**: `data/MetaLookup.kt` — Room `media_asset`을 assetId로 조인(`MediaDao.byIds`, 스키마 변경 없음)하고, 없으면 MediaStore를 ID로 직접 조회. 파일명·폴더(라벨 축약)·해상도·용량·촬영일 표시. 이전 스냅샷(DEV10까지, meta 없음)도 이 조회로 표시 가능.
+- **분류 백업 & 복원(재분석 방지)**: SAF `ACTION_CREATE_DOCUMENT`(`photolab-backup-YYYYMMDD-HHmm.json`, MIME `application/json`)/`ACTION_OPEN_DOCUMENT` — 추가 저장소 권한 없음. `data/SnapshotBackup.kt`(순수 Kotlin JSON 직렬화·파서): `format`/`version` 검증, 그룹·보존 선택·표시용 메타데이터 포함, 손상·타앱·미지원 버전 파일 안전 거절. `ReviewStore` 스냅샷 저장 포맷(`type`/`ids`/`keep`/`bytes`/`rev`, `groupKey` SHA-256)은 100% 그대로 유지하고 `meta` 키만 추가. 복원 시 `ReviewStore.restore`로 저장하고 결과 탭으로 이동, 즉시 미리보기·보존 선택·휴지통 이동 가능(복원 배너 표시).
+- **안전한 휴지통 이동**: `data/TrashPolicy.kt`(순수 Kotlin) + `MainActivity` — API 30+ `MediaStore.createTrashRequest(contentResolver, uris, true)`로 OS 확인창을 띄우고 `ActivityResultContracts.StartIntentSenderForResult`로 `RESULT_OK`일 때만 목록에서 제거. 그룹별 `나머지 N장 휴지통 이동`, 결과 탭 `현재 탭 정리 후보 N장 휴지통 이동`(확보 예상 용량 표시). **보존 선택(keep)은 요청 URI에서 절대 제외**, 1회 최대 100장 배치와 남은 장수 안내, archived/부분 권한/분석 중/API 29는 사유와 함께 비활성화. 취소 시 변화 없음. 영구 삭제(`createDeleteRequest`·`ContentResolver.delete`·`File.delete`) API 없음, 쓰기/인터넷 권한 추가 없음.
+- **표시 포맷**: `data/DisplayFormat.kt`(순수 Kotlin) — 용량 포맷(B/KB/MB/GB), 확보 가능 용량 합산(대표 제외), 폴더 라벨(`DCIM/Camera`→카메라, `KakaoTalk`→카카오톡, `Screenshots`→스크린샷, `Download`→다운로드 등), 날짜/시간, 백업 파일명.
+- `AppInfo.kt`(버전 상수), `app/build.gradle.kts` versionCode 11 / versionName 0.1.0-dev11, `material-icons-core` 의존성 추가(BOM 관리). Room 스키마 version 2 유지, `AndroidManifest.xml`·`.github/workflows/android.yml` 변경 없음.
+- 문서: `AGENTS.md`/`README.md`/`TEST_REPORT.md`의 삭제 금지 문구를 "앱 임의·영구 삭제 금지 · 사용자 승인 기반 공식 휴지통 이동(복구 가능)만 허용"으로 최신화.
+검증: GitHub Actions `Photo Lab Android build` run 52949618776 (커밋 `4e6c845`) `success` — JVM 단위 테스트 **97개 / 13클래스 전부 PASS**(신규 DisplayFormatTest 10, SnapshotBackupTest 9, TrashPolicyTest 8), lintDebug 0 errors 12 warnings, assembleDebug·apksigner verify 통과. 빌드된 APK 매니페스트 권한은 읽기 3종뿐이며 INTERNET/쓰기 없음, `createTrashRequest` 포함·`createDeleteRequest` 없음, 버전 문자열 `0.1.0-dev11`.
+미완료/한계:
+- S25 실기기 DEV11 검증(새 UI, 백업 내보내기→재설치→복원, 휴지통 이동 승인/취소·보존 제외, 갤러리 휴지통 복구) 미실행.
+- 휴지통 이동은 OS 확인창을 거치는 비동기 요청이라 앱이 임의로 실행 취소·영구 삭제를 제어하지 않음(의도된 안전 경계). 복원된 백업은 앱 재시작 후에는 기존과 같이 '이전 기록'으로 로드되어 미리보기·선택·휴지통이 다시 잠김(재분석 필요).
+- 실제 갤러리 사진 정확도·30,000장 성능·릴리스 서명 미검증(기존과 동일).
