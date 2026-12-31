@@ -372,8 +372,8 @@ private fun GroupCard(
             preview = preview,
             onSwitch = { zoomId = it },
             onKeep = {
-                keep = it
-                if (persist) store.select(group, it)
+                keep = currentZoom
+                if (persist) store.select(group, currentZoom)
                 zoomId = null
             },
             onDismiss = { zoomId = null }
