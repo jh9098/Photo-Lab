@@ -11,7 +11,8 @@ import java.util.UUID
 
 data class IndexProgress(val scanned: Int = 0, val valid: Int = 0, val errors: Int = 0, val complete: Boolean = false, val reused: Int = 0)
 class PhotoIndexer(private val context: Context) {
- suspend fun scan(fullAccess: Boolean, checkScope: () -> Boolean, progress: suspend (IndexProgress) -> Unit) = withContext(Dispatchers.IO) {
+ // Returns true when the MediaStore collection changed during the scan (warning only; rows were still saved).
+ suspend fun scan(fullAccess: Boolean, checkScope: () -> Boolean, progress: suspend (IndexProgress) -> Unit): Boolean = withContext(Dispatchers.IO) {
   val db = PhotoDatabase.get(context)
   val resolver = context.contentResolver
   val run = UUID.randomUUID().toString()
@@ -23,6 +24,15 @@ class PhotoIndexer(private val context: Context) {
   val volumes = MediaStore.getExternalVolumeNames(context).sorted()
   val versions = volumes.associateWith { if(Build.VERSION.SDK_INT >= 30) MediaStore.getVersion(context,it) else MediaStore.getVersion(context) }
   val generations = if(Build.VERSION.SDK_INT >= 30) volumes.associateWith { MediaStore.getGeneration(context,it) } else emptyMap()
+  // Only a volume list change (SD card / volume attached or detached) aborts. A generation/version tick from other
+  // apps' media activity is reported as a warning instead of discarding the index scan.
+  fun collectionStatus(): CollectionChangePolicy.Status {
+   val current = MediaStore.getExternalVolumeNames(context).sorted()
+   if (current != volumes) return CollectionChangePolicy.Status.VOLUMES_CHANGED
+   val currentVersions = volumes.associateWith { if(Build.VERSION.SDK_INT >= 30) MediaStore.getVersion(context,it) else MediaStore.getVersion(context) }
+   val currentGenerations = if(Build.VERSION.SDK_INT >= 30) volumes.associateWith { MediaStore.getGeneration(context,it) } else emptyMap()
+   return CollectionChangePolicy.evaluate(volumes, current, versions, currentVersions, generations, currentGenerations)
+  }
   suspend fun flushCache() { if(cacheBatch.isNotEmpty()) { db.mediaDao().saveCache(cacheBatch.toList()); cacheBatch.clear() } }
 
   val columns = mutableListOf("_id", "_display_name", "mime_type", "_size", "width", "height", "datetaken", "date_added", "date_modified", "relative_path", "bucket_id", "bucket_display_name")
@@ -68,8 +78,10 @@ class PhotoIndexer(private val context: Context) {
    }
    flushCache()
    staged.addAll(batch)
+   val status = collectionStatus()
+   if(CollectionChangePolicy.mustAbort(status)) error("사진 저장 볼륨이 변경됨: 다시 분석하세요")
    db.withTransaction {
-   if(MediaStore.getExternalVolumeNames(context).sorted() != volumes || volumes.any { (if(Build.VERSION.SDK_INT >= 30) MediaStore.getVersion(context,it) else MediaStore.getVersion(context)) != versions[it] || (Build.VERSION.SDK_INT >= 30 && MediaStore.getGeneration(context,it) != generations[it]) }) error("사진 목록 변경: 다시 분석하세요")
+   if(MediaStore.getExternalVolumeNames(context).sorted() != volumes) error("사진 저장 볼륨이 변경됨: 다시 분석하세요")
    for(chunk in staged.chunked(500)) db.mediaDao().upsert(chunk)
    currentCoroutineContext().ensureActive()
    if(!checkScope()) throw SecurityException("사진 접근 범위 변경")
@@ -77,5 +89,6 @@ class PhotoIndexer(private val context: Context) {
    db.mediaDao().pruneCache()
   }
   progress(IndexProgress(scanned,valid,errors,true,reused))
+  status == CollectionChangePolicy.Status.PARTIAL_CHANGE
  }
 }

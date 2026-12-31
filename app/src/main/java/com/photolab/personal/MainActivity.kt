@@ -40,15 +40,29 @@ class MainActivity : ComponentActivity() {
  private var groups by mutableStateOf<List<ReviewGroup>>(emptyList())
  private var archived by mutableStateOf(false)
  private var exactStatus by mutableStateOf("")
+ private var listNotice by mutableStateOf<String?>(null)
  private fun currentScope() = PermissionPolicy.resolve(Build.VERSION.SDK_INT, granted(Manifest.permission.READ_EXTERNAL_STORAGE), granted(Manifest.permission.READ_MEDIA_IMAGES), granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
  private fun startScan() {
   if(running || scope == PhotoScope.DENIED) return
   val initial = scope
-  groups = emptyList(); archived = false; running = true; progress = IndexProgress(); message = ""; exact = null; visual = null; exactStatus = ""
+  groups = emptyList(); archived = false; running = true; progress = IndexProgress(); message = ""; exact = null; visual = null; exactStatus = ""; listNotice = null
   job = lifecycleScope.launch {
-   try { PhotoIndexer(applicationContext).scan(initial == PhotoScope.FULL, { currentScope() == initial }) { value -> withContext(Dispatchers.Main) { progress = value } }; exactStatus = "완전 중복 분석 중"; exact = ExactAnalyzer(applicationContext).analyze({ currentScope() == initial }) { done,total -> withContext(Dispatchers.Main) { exactStatus = "해시 검사 $done / $total" } }; exactStatus = "변형 및 유사 사진 분석 중"; visual = VisualAnalyzer(applicationContext).analyze(requireNotNull(exact), { currentScope() == initial }) { done,total -> withContext(Dispatchers.Main) { exactStatus = "시각 비교 $done / $total" } }; groups = requireNotNull(exact).groups.map { g -> ReviewGroup("A",g.members.map{it.id},g.keep.id,g.members.associate{it.id to it.bytes},g.members.associate{it.id to it.revision}) } + requireNotNull(visual).groups.map { g -> ReviewGroup(g.type,g.members.map{it.id},g.keep.id,g.members.associate{it.id to it.bytes},g.members.associate{it.id to it.revision}) }; if(currentScope()!=initial) throw SecurityException("권한 변경"); if(SessionPolicy.canPersistResults(initial)) withContext(Dispatchers.IO){reviews.save(groups)}; exactStatus = "분석 완료" }
+   try {
+    val indexChanged = PhotoIndexer(applicationContext).scan(initial == PhotoScope.FULL, { currentScope() == initial }) { value -> withContext(Dispatchers.Main) { progress = value } }
+    exactStatus = "완전 중복 분석 중"
+    val exactResult = ExactAnalyzer(applicationContext).analyze({ currentScope() == initial }) { done,total -> withContext(Dispatchers.Main) { exactStatus = "해시 검사 $done / $total" } }
+    exact = exactResult
+    exactStatus = "유사 분석 준비 중"
+    val visualResult = VisualAnalyzer(applicationContext).analyze(exactResult, { currentScope() == initial }) { done,total -> withContext(Dispatchers.Main) { exactStatus = "유사 분석 $done / $total" } }
+    visual = visualResult
+    groups = exactResult.groups.map { g -> ReviewGroup("A",g.members.map{it.id},g.keep.id,g.members.associate{it.id to it.bytes},g.members.associate{it.id to it.revision}) } + visualResult.groups.map { g -> ReviewGroup(g.type,g.members.map{it.id},g.keep.id,g.members.associate{it.id to it.bytes},g.members.associate{it.id to it.revision}) }
+    listNotice = CollectionChangePolicy.notice(indexChanged, exactResult.listChanged, visualResult.listChanged)
+    if(currentScope()!=initial) throw SecurityException("권한 변경")
+    if(SessionPolicy.canPersistResults(initial)) withContext(Dispatchers.IO){reviews.save(groups)}
+    exactStatus = "분석 완료"
+   }
    catch(e: CancellationException) { groups=emptyList(); message = "분석 중단"; throw e }
-   catch(e: Exception) { groups=emptyList(); message = "분석 실패: ${e.javaClass.simpleName}" }
+   catch(e: Exception) { groups=emptyList(); message = FailureMessage.describe(e) }
    finally { running = false }
   }
  }
@@ -64,7 +78,7 @@ class MainActivity : ComponentActivity() {
    Scaffold(bottomBar = { NavigationBar { listOf("홈", "결과", "설정").forEachIndexed { i, label -> NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(listOf("⌂", "▦", "⚙")[i]) }, label = { Text(label) }) } } }) { padding ->
     Column(Modifier.padding(padding).padding(20.dp).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
      Text("PHOTO LAB", style = MaterialTheme.typography.headlineMedium)
-     Text("DEV09 · 읽기 전용 분석")
+     Text("DEV10 · 읽기 전용 분석")
      when(tab) {
       0 -> { Card { Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
        Text(when(scope) { PhotoScope.FULL -> "전체 사진 접근 허용"; PhotoScope.PARTIAL -> "선택한 사진만 접근 가능"; PhotoScope.DENIED -> "사진 접근 권한 필요" })
@@ -75,11 +89,11 @@ class MainActivity : ComponentActivity() {
         Text("헤더 확인 ${progress.valid}장 · 오류 ${progress.errors}장 · 재사용 ${progress.reused}장")
         if(running) { LinearProgressIndicator(); OutlinedButton(onClick = { job?.cancel() }) { Text("중단") } }
         else Button(onClick = { startScan() }) { Text("사진 목록 분석") }
-        Text(exactStatus); Text(message); if(archived) Text("이전 분석 기록 · 최신 상태 확인은 재분석 필요"); listOf("A" to "완전 중복", "B" to "변형 중복", "C" to "유사 사진").forEach { (type,label) -> val rows=groups.filter{it.type==type}; Text("$label: ${rows.size}그룹 / ${rows.sumOf{it.ids.size}}장") }
+        Text(exactStatus); Text(message); listNotice?.let { Text(it) }; if(archived) Text("이전 분석 기록 · 최신 상태 확인은 재분석 필요"); listOf("A" to "완전 중복", "B" to "변형 중복", "C" to "유사 사진").forEach { (type,label) -> val rows=groups.filter{it.type==type}; Text("$label: ${rows.size}그룹 / ${rows.sumOf{it.ids.size}}장") }
        }
       } } }
-      1 -> { var type by remember { mutableStateOf("A") }; Row { listOf("A" to "완전 중복", "B" to "변형", "C" to "유사").forEach{(t,label)-> TextButton(onClick={type=t}){Text(label)} } }; if(archived) Text("이전 분석 기록 · 재분석 후 사진 비교 가능"); val rows=groups.filter{it.type==type}; Text("${rows.size}그룹 · 삭제하지 않음"); if(rows.isEmpty()) Text("분석 결과 없음"); LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){items(rows.size,key={rows[it].key}){i-> ReviewCard(rows[i],reviews,SessionPolicy.canPreview(scope,archived),SessionPolicy.canPersistSelection(scope,archived))}} }
-      2 -> { Text("권한 상태: ${scope.name}"); OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }) { Text("시스템 권한 설정") }; Text("버전 0.1.0-dev09"); Text("분석 오류: 헤더 ${progress.errors} / 해시 ${exact?.errors ?: 0} / 시각 ${visual?.errors ?: 0}"); if(visual?.truncated==true) Text("후보 한도 초과: 결과 불완전"); OutlinedButton(enabled=!running,onClick={reviews.clear();groups=emptyList();archived=false}){Text("저장된 검토 기록 초기화")} }
+      1 -> { var type by remember { mutableStateOf("A") }; Row { listOf("A" to "완전 중복", "B" to "변형", "C" to "유사").forEach{(t,label)-> TextButton(onClick={type=t}){Text(label)} } }; if(archived) Text("이전 분석 기록 · 재분석 후 사진 비교 가능"); listNotice?.let { Text(it) }; val rows=groups.filter{it.type==type}; Text("${rows.size}그룹 · 삭제하지 않음"); if(rows.isEmpty()) Text("분석 결과 없음"); LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){items(rows.size,key={rows[it].key}){i-> ReviewCard(rows[i],reviews,SessionPolicy.canPreview(scope,archived),SessionPolicy.canPersistSelection(scope,archived))}} }
+      2 -> { Text("권한 상태: ${scope.name}"); OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }) { Text("시스템 권한 설정") }; Text("버전 0.1.0-dev10"); Text("분석 오류: 헤더 ${progress.errors} / 해시 ${exact?.errors ?: 0} / 시각 ${visual?.errors ?: 0}"); if(visual?.truncated==true) Text("후보 한도 초과: 결과 불완전"); OutlinedButton(enabled=!running,onClick={reviews.clear();groups=emptyList();archived=false}){Text("저장된 검토 기록 초기화")} }
      }
     }
    }
