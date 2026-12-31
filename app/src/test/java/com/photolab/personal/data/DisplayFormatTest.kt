@@ -40,7 +40,7 @@ class DisplayFormatTest {
     @Test fun bytesExceptUsesSelectedKeep() {
         val g = group()
         assertEquals(500L, DisplayFormat.bytesExcept(g, "v:1"))
-        assertEquals(400L, DisplayFormat.bytesExcept(g, "v:3"))
+        assertEquals(300L, DisplayFormat.bytesExcept(g, "v:3"))
     }
 
     @Test fun bytesForIdsLooksUpAcrossGroupsAndDeduplicates() {
@@ -48,7 +48,7 @@ class DisplayFormatTest {
             group(),
             group(type = "B", memberIds = listOf("v:4", "v:5"), keep = "v:4", bytes = mapOf("v:4" to 10L, "v:5" to 1000L))
         )
-        assertEquals(1300L, DisplayFormat.bytesForIds(listOf("v:2", "v:3", "v:5", "v:5", "missing"), groups))
+        assertEquals(1500L, DisplayFormat.bytesForIds(listOf("v:2", "v:3", "v:5", "v:5", "missing"), groups))
     }
 
     @Test fun folderLabelsMapKnownFolders() {

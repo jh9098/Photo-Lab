@@ -55,7 +55,7 @@ object TrashPolicy {
     }
 
     fun batchNotice(total: Int, limit: Int = MAX_PER_REQUEST): String? =
-        if (total > limit) "한 번에 최대 ${limit}장까지 이동합니다 · 상위 ${limit}장 먼저 이동 (남은 ${total - limit}장)" else null
+        if (total > limit) "전체 ${total}장 중 한 번에 최대 ${limit}장까지 이동합니다 · 상위 ${limit}장 먼저 이동 (남은 ${total - limit}장)" else null
 
     // Groups after the approved trash request succeeded: requested IDs are removed; groups with fewer
     // than two remaining members are dropped; the kept photo and all other groups stay untouched.
