@@ -65,7 +65,10 @@ fun HomeScreen(
     onRequestVideoPermission: () -> Unit,
     onStartScan: () -> Unit,
     onCancel: () -> Unit,
-    onOpenResults: (String) -> Unit
+    onOpenResults: (String) -> Unit,
+    onOpenFileDup: () -> Unit,
+    onOpenStorage: () -> Unit,
+    onOpenQuality: () -> Unit
 ) {
     val scroll = rememberScrollState()
     Column(
@@ -102,6 +105,11 @@ fun HomeScreen(
             onStartScan = onStartScan,
             onCancel = onCancel
         )
+        QuickToolsCard(
+            onOpenFileDup = onOpenFileDup,
+            onOpenStorage = onOpenStorage,
+            onOpenQuality = onOpenQuality
+        )
         if (listNotice != null) NoticeBanner(listNotice, BannerTone.WARNING)
         if (videoNotice != null) NoticeBanner(videoNotice, BannerTone.INFO)
         if (restored) NoticeBanner("백업에서 복원된 결과 · 사진이 바뀌었다면 다시 분석해 주세요", BannerTone.INFO)
@@ -122,6 +130,60 @@ fun HomeScreen(
             }
         }
         FooterNote()
+    }
+}
+
+@Composable
+private fun QuickToolsCard(
+    onOpenFileDup: () -> Unit,
+    onOpenStorage: () -> Unit,
+    onOpenQuality: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    SectionCard(title = "정리 도구", trailing = { Pill("DEV13", scheme.primaryContainer, scheme.onPrimaryContainer) }) {
+        ToolEntry(
+            title = "파일 정리",
+            subtitle = "폴더를 골라 중복 일반 파일 찾기 · 저장소 권한 불필요",
+            onClick = onOpenFileDup
+        )
+        ToolEntry(
+            title = "용량 리포트",
+            subtitle = "월별 용량 차트 · 대용량 TOP 50 · 휴지통 이동",
+            onClick = onOpenStorage
+        )
+        ToolEntry(
+            title = "B컷 · 스크린샷",
+            subtitle = "흔들린·어두운 사진, 오래된 스크린샷 후보 찾기",
+            onClick = onOpenQuality
+        )
+    }
+}
+
+@Composable
+private fun ToolEntry(title: String, subtitle: String, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onClick() },
+        shape = RoundedCornerShape(16.dp),
+        color = scheme.surfaceVariant
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Pill("열기", scheme.primaryContainer, scheme.onPrimaryContainer)
+        }
     }
 }
 

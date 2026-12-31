@@ -41,13 +41,20 @@ import com.photolab.personal.data.CollectionChangePolicy
 import com.photolab.personal.data.DisplayFormat
 import com.photolab.personal.data.ExactAnalyzer
 import com.photolab.personal.data.ExactResult
+import com.photolab.personal.data.FileDupCore
+import com.photolab.personal.data.FileDupGroup
+import com.photolab.personal.data.FileDupScanner
 import com.photolab.personal.data.IndexProgress
 import com.photolab.personal.data.MetaLookup
 import com.photolab.personal.data.PhotoIndexer
 import com.photolab.personal.data.ReviewGroup
 import com.photolab.personal.data.ReviewSnapshot
 import com.photolab.personal.data.ReviewStore
+import com.photolab.personal.data.QualityAnalyzer
+import com.photolab.personal.data.QualityItem
 import com.photolab.personal.data.SnapshotBackup
+import com.photolab.personal.data.StorageItem
+import com.photolab.personal.data.StorageStatsLoader
 import com.photolab.personal.data.TrashPolicy
 import com.photolab.personal.data.TrashQueueState
 import com.photolab.personal.data.VideoAnalyzer
@@ -57,10 +64,13 @@ import com.photolab.personal.data.VisualResult
 import com.photolab.personal.data.toDisplayMeta
 import com.photolab.personal.ui.BannerTone
 import com.photolab.personal.ui.BrandHeader
+import com.photolab.personal.ui.FileDupScreen
 import com.photolab.personal.ui.HomeScreen
 import com.photolab.personal.ui.PhotoLabTheme
+import com.photolab.personal.ui.QualityScreen
 import com.photolab.personal.ui.ResultsScreen
 import com.photolab.personal.ui.SettingsScreen
+import com.photolab.personal.ui.StorageReportScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +79,9 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 enum class ScanStage { IDLE, INDEXING, HASHING, PREPARING_VISUAL, VISUAL, VIDEO, DONE, CANCELLED, FAILED }
+
+// DEV13 tool screens opened from the home tab (full-screen subscreens above the 3-tab layout).
+enum class ToolScreen { FILE_DUP, STORAGE, QUALITY }
 
 class MainActivity : ComponentActivity() {
     private var scope by mutableStateOf(PhotoScope.DENIED)
@@ -99,6 +112,47 @@ class MainActivity : ComponentActivity() {
     private var pendingTrash: List<String>? = null
     private var queueState by mutableStateOf<TrashQueueState?>(null)
 
+    // ---- DEV13 tool state ----
+    private var tool by mutableStateOf<ToolScreen?>(null)
+
+    // 1) Regular-file duplicates (SAF folder)
+    private var fileScanning by mutableStateOf(false)
+    private var fileScanned by mutableStateOf(0)
+    private var fileHashDone by mutableStateOf(0)
+    private var fileHashTotal by mutableStateOf(0)
+    private var fileGroups by mutableStateOf<List<FileDupGroup>>(emptyList())
+    private var fileKeep by mutableStateOf<Map<String, String>>(emptyMap())
+    private var fileChecked by mutableStateOf<Set<String>>(emptySet())
+    private var fileScannedOnce by mutableStateOf(false)
+    private var fileNotice by mutableStateOf<String?>(null)
+    private var fileNoticeTone by mutableStateOf(BannerTone.INFO)
+    private var fileJob: Job? = null
+
+    // 2) Storage report (monthly chart + TOP 50)
+    private var storageItems by mutableStateOf<List<StorageItem>>(emptyList())
+    private var storageLoading by mutableStateOf(false)
+    private var storageLoaded by mutableStateOf(false)
+    private var storageSelected by mutableStateOf<Set<String>>(emptySet())
+    private var storageNotice by mutableStateOf<String?>(null)
+    private var storageNoticeTone by mutableStateOf(BannerTone.INFO)
+
+    // 3) B-cut (blurry / dark) + old screenshots
+    private var qualityItems by mutableStateOf<List<QualityItem>>(emptyList())
+    private var qualityRunning by mutableStateOf(false)
+    private var qualityDone by mutableStateOf(0)
+    private var qualityTotal by mutableStateOf(0)
+    private var qualityAnalyzed by mutableStateOf(false)
+    private var qualitySelected by mutableStateOf<Set<String>>(emptySet())
+    private var qualityNotice by mutableStateOf<String?>(null)
+    private var qualityJob: Job? = null
+
+    // Shared OS trash queue for the storage report / B-cut screens (MediaStore.createTrashRequest)
+    private var toolPendingTrash: List<String>? = null
+    private var toolQueue by mutableStateOf<TrashQueueState?>(null)
+    private var toolTrashKind by mutableStateOf<ToolScreen?>(null)
+    private var toolTrashMessage by mutableStateOf<String?>(null)
+    private var toolTrashTone by mutableStateOf(BannerTone.INFO)
+
     private val request = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh() }
 
     private val createBackup = registerForActivityResult(ActivityResultContracts.CreateDocument(SnapshotBackup.MIME_TYPE)) { uri ->
@@ -107,6 +161,47 @@ class MainActivity : ComponentActivity() {
 
     private val openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readBackup(uri)
+    }
+
+    // SAF folder picker for regular-file duplicate search (no storage permission needed).
+    private val openTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            startFileScan(uri)
+        }
+    }
+
+    // OS confirmation dialog for the tool screens (storage TOP 50 / B-cut). Same auto-continuing queue as results.
+    private val toolTrashRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val pending = toolPendingTrash
+        toolPendingTrash = null
+        val queue = toolQueue
+        if (pending == null || queue == null) return@registerForActivityResult
+        if (result.resultCode == Activity.RESULT_OK) {
+            applyToolTrashed(pending)
+            val next = TrashPolicy.nextBatch(queue)
+            if (next.pendingIds.isEmpty()) {
+                toolQueue = null
+                toolTrashTone = BannerTone.SUCCESS
+                toolTrashMessage = "${TrashPolicy.completeNotice(next.completedIds.size)} · ${TrashPolicy.RECOVER_HINT}"
+            } else {
+                toolQueue = next
+                toolTrashTone = BannerTone.INFO
+                toolTrashMessage = "${TrashPolicy.progressNotice(next)} · ${TrashPolicy.RECOVER_HINT}"
+                launchToolTrashBatch(next)
+            }
+        } else {
+            val completed = queue.completedIds.size
+            val remaining = (queue.total - completed).coerceAtLeast(0)
+            toolQueue = null
+            toolTrashTone = BannerTone.INFO
+            toolTrashMessage = TrashPolicy.cancelNotice(completed, remaining)
+        }
     }
 
     // OS confirmation dialog for MediaStore.createTrashRequest: only RESULT_OK changes our list.
@@ -229,8 +324,11 @@ class MainActivity : ComponentActivity() {
 
     private fun refresh() {
         val next = currentScope()
-        if (SessionPolicy.invalidatesRunning(scope, next)) {
+        val scopeChanged = SessionPolicy.invalidatesRunning(scope, next)
+        if (scopeChanged) {
             job?.cancel()
+            qualityJob?.cancel()
+            qualityRunning = false
             progress = IndexProgress()
             exact = null
             visual = null
@@ -241,6 +339,13 @@ class MainActivity : ComponentActivity() {
                 stage = ScanStage.CANCELLED
                 message = "분석 중단"
             }
+            // Tool data mirrors the current permission scope, so drop cached rows when the scope changes.
+            storageLoaded = false
+            storageItems = emptyList()
+            storageSelected = emptySet()
+            qualityAnalyzed = false
+            qualityItems = emptyList()
+            qualitySelected = emptySet()
         }
         scope = next
         videoGranted = videoAllowed()
@@ -319,7 +424,7 @@ class MainActivity : ComponentActivity() {
                             items.forEach { (label, icon, index) ->
                                 NavigationBarItem(
                                     selected = tab == index,
-                                    onClick = { tab = index },
+                                    onClick = { tool = null; tab = index },
                                     icon = { Icon(icon, contentDescription = label) },
                                     label = { Text(label, fontWeight = if (tab == index) FontWeight.Bold else FontWeight.Medium) },
                                     colors = NavigationBarItemDefaults.colors(
@@ -337,7 +442,60 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.fillMaxSize().padding(padding)) {
                         BrandHeader(AppInfo.VERSION_NAME)
                         Box(Modifier.weight(1f).fillMaxSize()) {
-                            when (tab) {
+                            val currentTool = tool
+                            if (currentTool != null) {
+                                when (currentTool) {
+                                    ToolScreen.FILE_DUP -> FileDupScreen(
+                                        scanning = fileScanning,
+                                        scannedFiles = fileScanned,
+                                        hashDone = fileHashDone,
+                                        hashTotal = fileHashTotal,
+                                        groups = fileGroups,
+                                        keepMap = fileKeep,
+                                        checked = fileChecked,
+                                        scannedOnce = fileScannedOnce,
+                                        notice = fileNotice,
+                                        noticeTone = fileNoticeTone,
+                                        onBack = { if (!fileScanning) tool = null },
+                                        onPickFolder = { openTree.launch(null) },
+                                        onCancelScan = { fileJob?.cancel() },
+                                        onSetKeep = { group, uri -> setFileKeep(group, uri) },
+                                        onToggleCheck = { group, uri -> toggleFileCheck(group, uri) },
+                                        onDeleteConfirmed = { uris -> deleteConfirmedFiles(uris) }
+                                    )
+                                    ToolScreen.STORAGE -> StorageReportScreen(
+                                        loading = storageLoading,
+                                        items = storageItems,
+                                        selected = storageSelected,
+                                        notice = storageNotice,
+                                        noticeTone = storageNoticeTone,
+                                        trashMessage = if (toolTrashKind == ToolScreen.STORAGE) toolTrashMessage else null,
+                                        trashTone = toolTrashTone,
+                                        onBack = { tool = null },
+                                        onReload = { loadStorage(force = true) },
+                                        onToggle = { key -> toggleStorageSelected(key) },
+                                        onTrash = { keys -> requestToolTrash(ToolScreen.STORAGE, keys) }
+                                    )
+                                    ToolScreen.QUALITY -> QualityScreen(
+                                        hasPhotoAccess = scope != PhotoScope.DENIED,
+                                        running = qualityRunning,
+                                        done = qualityDone,
+                                        total = qualityTotal,
+                                        photos = qualityItems,
+                                        analyzed = qualityAnalyzed,
+                                        selected = qualitySelected,
+                                        notice = qualityNotice,
+                                        trashMessage = if (toolTrashKind == ToolScreen.QUALITY) toolTrashMessage else null,
+                                        trashTone = toolTrashTone,
+                                        onBack = { if (!qualityRunning) tool = null },
+                                        onRequestPermission = { ask() },
+                                        onStart = { startQualityAnalysis() },
+                                        onCancel = { qualityJob?.cancel() },
+                                        onToggle = { key -> toggleQualitySelected(key) },
+                                        onTrash = { keys -> requestToolTrash(ToolScreen.QUALITY, keys) }
+                                    )
+                                }
+                            } else when (tab) {
                                 0 -> HomeScreen(
                                     scope = scope,
                                     running = running,
@@ -359,7 +517,10 @@ class MainActivity : ComponentActivity() {
                                     onOpenResults = { type ->
                                         resultType = type
                                         tab = 1
-                                    }
+                                    },
+                                    onOpenFileDup = { openTool(ToolScreen.FILE_DUP) },
+                                    onOpenStorage = { openTool(ToolScreen.STORAGE) },
+                                    onOpenQuality = { openTool(ToolScreen.QUALITY) }
                                 )
                                 1 -> ResultsScreen(
                                     scope = scope,
@@ -432,11 +593,11 @@ class MainActivity : ComponentActivity() {
 
     // ---- Safe trash move (MediaStore.createTrashRequest, user-approved, restorable) ----
 
-    private fun assetUri(assetId: String): Uri? {
+    private fun assetUri(assetId: String, video: Boolean = isVideoId(assetId)): Uri? {
         val volume = assetId.substringBeforeLast(':', "")
         val mediaId = assetId.substringAfterLast(':', "").toLongOrNull() ?: return null
         if (volume.isEmpty() || mediaId <= 0L) return null
-        val collection = if (isVideoId(assetId)) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume)
+        val collection = if (video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Images.Media.getContentUri(volume)
         return runCatching { ContentUris.withAppendedId(collection, mediaId) }.getOrNull()
     }
 
@@ -519,6 +680,277 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 withContext(Dispatchers.IO) { runCatching { reviews.save(snapshotGroups, snapshotMeta) } }
             }
+        }
+    }
+
+    // ---- DEV13 tool screens: file duplicates (SAF), storage report, B-cut ----
+
+    private fun openTool(target: ToolScreen) {
+        tool = target
+        if (toolQueue == null) {
+            toolTrashMessage = null
+            toolTrashKind = null
+        }
+        when (target) {
+            ToolScreen.STORAGE -> {
+                storageNotice = null
+                loadStorage(force = false)
+            }
+            ToolScreen.QUALITY -> qualityNotice = null
+            ToolScreen.FILE_DUP -> {}
+        }
+    }
+
+    // 1) SAF regular-file duplicate search (no storage permission, read-only until confirmed deletion)
+
+    private fun startFileScan(treeUri: Uri) {
+        fileJob?.cancel()
+        fileScanning = true
+        fileScannedOnce = false
+        fileGroups = emptyList(); fileKeep = emptyMap(); fileChecked = emptySet()
+        fileScanned = 0; fileHashDone = 0; fileHashTotal = 0
+        fileNotice = null; fileNoticeTone = BannerTone.INFO
+        fileJob = lifecycleScope.launch {
+            try {
+                val result = FileDupScanner(applicationContext).scan(treeUri) { p ->
+                    withContext(Dispatchers.Main) {
+                        fileScanned = p.files
+                        if (p.hashTotal > 0) {
+                            fileHashDone = p.hashed
+                            fileHashTotal = p.hashTotal
+                        }
+                    }
+                }
+                fileGroups = result.groups
+                fileKeep = result.groups.associate { it.key to it.keep.uri }
+                fileScannedOnce = true
+                val extras = ArrayList<String>()
+                if (result.errors > 0) extras.add("읽기 실패 ${result.errors}개")
+                if (result.truncated) extras.add("일부 폴더 생략")
+                if (result.groups.isEmpty()) {
+                    fileNoticeTone = BannerTone.INFO
+                    fileNotice = "중복 파일을 찾지 못했습니다 · 파일 ${DisplayFormat.countLabel(result.entries.size)}개 확인" +
+                        if (extras.isNotEmpty()) " · ${extras.joinToString(" · ")}" else ""
+                } else if (extras.isNotEmpty()) {
+                    fileNoticeTone = BannerTone.WARNING
+                    fileNotice = extras.joinToString(" · ")
+                }
+            } catch (e: CancellationException) {
+                fileNoticeTone = BannerTone.INFO
+                fileNotice = "폴더 탐색을 중단했습니다"
+                throw e
+            } catch (e: Exception) {
+                fileNoticeTone = BannerTone.ERROR
+                fileNotice = "폴더를 읽을 수 없습니다: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                fileScanning = false
+            }
+        }
+    }
+
+    private fun setFileKeep(group: FileDupGroup, uri: String) {
+        if (group.members.none { it.uri == uri }) return
+        fileKeep = fileKeep + (group.key to uri)
+        // The kept file can never be a delete target.
+        if (uri in fileChecked) fileChecked = fileChecked - uri
+    }
+
+    private fun toggleFileCheck(group: FileDupGroup, uri: String) {
+        if (uri == FileDupCore.keepUri(group, fileKeep)) return
+        if (group.members.none { it.uri == uri }) return
+        fileChecked = if (uri in fileChecked) fileChecked - uri else fileChecked + uri
+    }
+
+    // Called only after the two warning dialogs in FileDupScreen. Deletes only the confirmed, checked, non-kept URIs.
+    private fun deleteConfirmedFiles(uris: List<String>) {
+        if (uris.isEmpty() || fileScanning) return
+        val keepOf: (FileDupGroup) -> String = { FileDupCore.keepUri(it, fileKeep) }
+        val allowed = FileDupCore.checkedToDelete(fileGroups, keepOf, fileChecked).map { it.uri }.toSet()
+        val targets = uris.distinct().filter { it in allowed }
+        if (targets.isEmpty()) return
+        lifecycleScope.launch {
+            val scanner = FileDupScanner(applicationContext)
+            val deleted = ArrayList<String>()
+            var failed = 0
+            for (u in targets) {
+                val parsed = runCatching { Uri.parse(u) }.getOrNull()
+                if (parsed != null && scanner.delete(parsed)) deleted.add(u) else failed++
+            }
+            if (deleted.isNotEmpty()) {
+                fileGroups = FileDupCore.applyDeleted(fileGroups, deleted)
+                fileChecked = fileChecked - deleted.toSet()
+                fileKeep = fileGroups.associate { g ->
+                    g.key to (fileKeep[g.key]?.takeIf { k -> g.members.any { it.uri == k } } ?: g.keep.uri)
+                }
+            }
+            fileNoticeTone = when {
+                deleted.isEmpty() -> BannerTone.ERROR
+                failed > 0 -> BannerTone.WARNING
+                else -> BannerTone.SUCCESS
+            }
+            fileNotice = when {
+                deleted.isEmpty() -> "삭제하지 못했습니다 · 파일이 이미 없거나 읽기 전용입니다"
+                failed > 0 -> "${deleted.size}개 삭제 완료 · ${failed}개 실패"
+                else -> "${deleted.size}개 파일을 삭제했습니다 · 휴지통을 거치지 않아 복구할 수 없습니다"
+            }
+        }
+    }
+
+    // 2) Storage report: monthly chart + largest 50 (images + videos when video permission is granted)
+
+    private fun loadStorage(force: Boolean) {
+        if (storageLoading) return
+        if (storageLoaded && !force) return
+        if (scope == PhotoScope.DENIED) {
+            storageNoticeTone = BannerTone.WARNING
+            storageNotice = "사진 접근 권한을 허용하면 용량 리포트를 볼 수 있습니다"
+            storageItems = emptyList()
+            return
+        }
+        storageLoading = true
+        storageNotice = null
+        lifecycleScope.launch {
+            try {
+                val items = StorageStatsLoader(applicationContext).load(videoAllowed())
+                storageItems = items
+                storageSelected = emptySet()
+                storageLoaded = true
+                if (scope == PhotoScope.PARTIAL) {
+                    storageNoticeTone = BannerTone.INFO
+                    storageNotice = "선택한 사진만 집계됩니다 · 전체 사진은 모든 사진 접근 권한이 필요합니다"
+                } else if (videoGranted) {
+                    storageNoticeTone = BannerTone.INFO
+                    storageNotice = "동영상 접근 권한이 허용되어 사진과 동영상을 함께 집계했습니다"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                storageNoticeTone = BannerTone.ERROR
+                storageNotice = "용량을 불러오지 못했습니다: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                storageLoading = false
+            }
+        }
+    }
+
+    private fun toggleStorageSelected(key: String) {
+        storageSelected = if (key in storageSelected) storageSelected - key else storageSelected + key
+    }
+
+    // 3) B-cut analysis: sharpness/brightness heuristic + old screenshots (no ML model)
+
+    private fun startQualityAnalysis() {
+        if (qualityRunning) return
+        if (scope == PhotoScope.DENIED) {
+            qualityNotice = "사진 접근 권한을 허용하면 B컷 분석을 시작할 수 있습니다"
+            return
+        }
+        val initial = scope
+        qualityRunning = true; qualityDone = 0; qualityTotal = 0
+        qualityItems = emptyList(); qualitySelected = emptySet()
+        qualityNotice = null; qualityAnalyzed = false
+        qualityJob = lifecycleScope.launch {
+            try {
+                val result = QualityAnalyzer(applicationContext).analyze({ currentScope() == initial }) { done, total ->
+                    withContext(Dispatchers.Main) {
+                        qualityDone = done
+                        qualityTotal = total
+                    }
+                }
+                qualityItems = result
+                qualityAnalyzed = true
+            } catch (e: CancellationException) {
+                qualityNotice = "B컷 분석을 중단했습니다"
+                throw e
+            } catch (e: Exception) {
+                qualityNotice = "B컷 분석 실패: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                qualityRunning = false
+            }
+        }
+    }
+
+    private fun toggleQualitySelected(key: String) {
+        qualitySelected = if (key in qualitySelected) qualitySelected - key else qualitySelected + key
+    }
+
+    // Shared OS trash flow for tool screens (keys are "i:volume:id" for photos, "v:volume:id" for videos)
+
+    private fun toolKeyToUri(key: String): Uri? {
+        val video = key.startsWith("v:")
+        val assetId = key.removePrefix("v:").removePrefix("i:")
+        return assetUri(assetId, video)
+    }
+
+    private fun requestToolTrash(kind: ToolScreen, keys: List<String>) {
+        if (toolQueue != null) return
+        val unique = keys.distinct()
+        if (unique.isEmpty()) return
+        if (Build.VERSION.SDK_INT < 30) {
+            toolTrashTone = BannerTone.WARNING
+            toolTrashMessage = TrashPolicy.LOCKED_API_MESSAGE
+            return
+        }
+        val valid = unique.filter { toolKeyToUri(it) != null }
+        if (valid.isEmpty()) {
+            toolTrashTone = BannerTone.ERROR
+            toolTrashMessage = "휴지통으로 보낼 항목을 찾을 수 없습니다"
+            return
+        }
+        val queue = TrashPolicy.startQueue(valid) ?: return
+        toolTrashKind = kind
+        toolQueue = queue
+        toolTrashMessage = null
+        launchToolTrashBatch(queue)
+    }
+
+    private fun launchToolTrashBatch(queue: TrashQueueState) {
+        if (Build.VERSION.SDK_INT < 30) {
+            toolPendingTrash = null
+            toolQueue = null
+            toolTrashTone = BannerTone.WARNING
+            toolTrashMessage = TrashPolicy.LOCKED_API_MESSAGE
+            return
+        }
+        val validIds = ArrayList<String>(queue.activeIds.size)
+        val uris = ArrayList<Uri>(queue.activeIds.size)
+        for (key in queue.activeIds) {
+            val uri = toolKeyToUri(key) ?: continue
+            validIds.add(key)
+            uris.add(uri)
+        }
+        if (uris.isEmpty()) {
+            toolPendingTrash = null
+            toolQueue = null
+            toolTrashTone = BannerTone.ERROR
+            toolTrashMessage = "휴지통으로 보낼 항목을 찾을 수 없습니다"
+            return
+        }
+        try {
+            // System confirmation dialog; the OS moves files to the trash (restorable 30 days). Never a permanent delete.
+            val pendingIntent = MediaStore.createTrashRequest(contentResolver, uris, true)
+            toolPendingTrash = validIds
+            toolTrashRequest.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+        } catch (e: Exception) {
+            toolPendingTrash = null
+            toolQueue = null
+            toolTrashTone = BannerTone.ERROR
+            toolTrashMessage = "휴지통 요청을 시작할 수 없습니다: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun applyToolTrashed(keys: List<String>) {
+        val removed = keys.toSet()
+        when (toolTrashKind) {
+            ToolScreen.STORAGE -> {
+                storageItems = storageItems.filter { it.key !in removed }
+                storageSelected = storageSelected - removed
+            }
+            ToolScreen.QUALITY -> {
+                qualityItems = qualityItems.filter { it.key !in removed }
+                qualitySelected = qualitySelected - removed
+            }
+            else -> {}
         }
     }
 
