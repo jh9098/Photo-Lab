@@ -469,6 +469,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchTrashBatch(queue: TrashQueueState) {
+        if (Build.VERSION.SDK_INT < 30) {
+            pendingTrash = null
+            queueState = null
+            trashTone = BannerTone.WARNING
+            trashMessage = TrashPolicy.LOCKED_API_MESSAGE
+            return
+        }
         val validIds = ArrayList<String>(queue.activeIds.size)
         val uris = ArrayList<Uri>(queue.activeIds.size)
         for (id in queue.activeIds) {
