@@ -1,1 +1,1 @@
-MASTER_PLAN.md 우선. 누적 개발, 실제 빌드와 정적 검수 구분. 앱 임의·영구 삭제 및 인터넷 권한 금지 — 사용자 승인 기반 공식 휴지통 이동(MediaStore.createTrashRequest, 복구 가능)만 허용. 미구현 기능을 완료로 표시하지 않는다.
+MASTER_PLAN.md 우선. 누적 개발, 실제 빌드와 정적 검수 구분. 사진·동영상은 앱 임의·영구 삭제 및 인터넷 권한 금지 — 사용자 승인 기반 공식 휴지통 이동(MediaStore.createTrashRequest, 복구 가능)만 허용. 일반 파일(SAF)은 체크박스 기본 0개 + 2단계 경고 다이얼로그로 사용자가 직접 승인한 항목만 SAF 삭제(DocumentsContract.deleteDocument, 복구 불가 안내 필수) 허용. 미구현 기능을 완료로 표시하지 않는다.

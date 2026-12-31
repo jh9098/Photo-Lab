@@ -91,3 +91,16 @@ JVM 단위 테스트 **121개 / 14개 클래스 — 121 PASS, 0 failures, 0 skip
 
 NOT_RUN / 미검증: S25 실기기 DEV12 설치·동영상 권한 허용/거부/철회·동영상 중복 실제 검출·해시 성능, 4칸 세그먼트 실측, 유사 체크박스 토글·확대 다이얼로그 토글·백업/복원 왕복, 100장 초과 연속 배치 OS 확인창 자동 진행/중간 취소, 동영상 휴지통 이동·갤러리 복구, 30,000장 성능, 릴리스 서명. VideoCore/VideoAnalyzer의 순수 로직만 JVM으로 검증하며 Android MediaStore 영상 쿼리·`loadThumbnail`·`createTrashRequest` 실제 동작은 미검증.
 - S25 실기기 DEV11 실사용 피드백: `"중복은 확실히 잘된다.그리고 100개씩이네 한번에 삭제도넣자. 변형도좋네. 유사는 지울걸 고르게해야할것같기도해. 동영상도 중복찾기잇어야할듯해. 그리고 일반파일도 중복찾기잇어야할듯"` — 완전/변형 중복 동작 확인, DEV12에서 유사 체크박스·연속 휴지통·동영상 중복 반영, 일반 파일 SAF 중복은 DEV13 예정.
+
+## DEV13
+CI 실행: GitHub Actions `Photo Lab Android build` run 52975861764 (커밋 `29de912`), `workflow_dispatch`, `conclusion: success`.
+- `gradle --no-daemon testDebugUnitTest assembleDebug lintDebug` 통과. lint **0 errors, 13 warnings**(DEV12과 동일 항목: InlinedApi, OldTargetApi, GradleDependency, allowBackup deprecated, MissingApplicationIcon 등).
+- `apksigner verify` 통과, `APK_SHA256.txt` 생성, `PhotoLab-debug` artifact(`app-debug.apk` 23,633,545 bytes, sha256 `c7aa7319023834479edfc65186385d8604ce952eaeccbdb00435cd215820aa93`, `downloads/PhotoLab-build-52975861764/app/build/outputs/apk/debug/app-debug.apk`) 업로드.
+- 빌드된 APK AndroidManifest 권한 확인: `READ_EXTERNAL_STORAGE`(maxSdk 32), `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_VISUAL_USER_SELECTED` 4종뿐(DEV12과 동일). INTERNET, MANAGE_EXTERNAL_STORAGE, WRITE_EXTERNAL_STORAGE, ACCESS_NETWORK_STATE 없음. dex에 `createTrashRequest` 포함, `createDeleteRequest` 없음. 버전 문자열 `0.1.0-dev13`. 소스 정적 grep 결과 삭제 API는 `DocumentsContract.deleteDocument`(FileDupScanner, 사용자가 체크+2단계 경고 확인한 일반 파일 전용) 1곳뿐이며 `File.delete`/`ContentResolver.delete` 없음.
+
+JVM 단위 테스트 **141개 / 17개 클래스 — 141 PASS, 0 failures, 0 skipped** (CI HTML 리포트 기준): 기존 121개 + 신규 20개
+- **FileDupCoreTest 8 (신규)**: 동일 크기 1차 후보 필터(양수·2개 이상만, 0바이트 제외, 단독 크기 제외) · 크기+SHA-256 그룹화(다른 해시·다른 크기 비그룹, 0바이트/빈 해시 무시, key=`크기:해시`) · 보존 추천(`photo (1).jpg`/`복사본`/`copy` 표시가 있어도 원본 우선) · 짧은 경로 → 최신 수정일 → 안정 URI 우선순위 · `keepUri` 사용자 선택/오래된 선택 시 추천 폴백 · 삭제 후보는 명시 체크만·보존 파일은 체크해도 제외 · 확보 용량·`applyDeleted`(2장 미만 그룹 제거, 보존 소실 시 다음 추천 승계) · 확장자 뱃지 대문자·경계.
+- **StorageStatsCoreTest 6 (신규)**: TOP 50 크기 내림차순·상한·0바이트/0 이하 limit 제외 · 동률 시 안정 ID 정렬 · 월별 합산·개수·최신 월 우선·날짜 없는 항목 제외 · `monthKey` 제로패딩 및 타임존 경계(UTC 12/31 23:30 → 서울 2027-01) · `totalBytes`/`maxMonthBytes`/`monthLabel`/`barFraction`(0, 최소 3%, 상한 1.0) · `StorageItem.key` 사진/동영상 분리(`i:`/`v:`).
+- **QualityCoreTest 6 (신규)**: `toGray` 박스 평균 리샘플(128→64 반반 이미지 0/255, 흰색 255, 잘못된 입력 예외) · 평탄(분산 0)·저진폭 사인파(임계값 미만)=흐림 후보 vs 체커보드(분산 >1000)=선명 · 어두운(20)/밝은(200) luma 구분·임계값 경계(엄격 `<`) · 스크린샷 경로/파일명 판별(`Screenshots/`, `Screenshot_`, `스크린샷/`, 카메라 사진 제외) · 30일/90일 경과 판정(경계 30일·91일·29일, 날짜 0/미래 0일, 카메라 사진 제외) · 필터별 선택·개수 및 `blurry`/`dark`/`key`/안내 문구.
+
+NOT_RUN / 미검증: S25 실기기 DEV13 설치·홈 `정리 도구` 3개 진입·뒤로가기, SAF 폴더 선택(`OpenDocumentTree`)·재귀 탐색·해시 진행률·중단, 체크박스 기본 0개·보존 라디오 변경 시 체크 해제·2단계 경고 다이얼로그·실제 `DocumentsContract.deleteDocument` 삭제/실패(읽기 전용 매체·클라우드 제공자), 월별 막대 차트·TOP 50 썸네일·`createTrashRequest` 연속 배치·취소, B컷 분석(`loadThumbnail` 9,000장 성능·실제 사진 오탐/정확도·임계값 보정), 390dp 폭 넘침, 30,000장 성능, 릴리스 서명. FileDupCore/StorageStatsCore/QualityCore는 순수 Kotlin JVM 로직만 검증하며 Android SAF·MediaStore·`deleteDocument`·`createTrashRequest`·`loadThumbnail` 실제 동작은 미검증.
