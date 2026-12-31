@@ -10,6 +10,7 @@ data class ScanCache(@PrimaryKey val key: String, val fingerprint: String, val i
 @Dao interface MediaDao {
  @Query("SELECT * FROM media_asset WHERE readable=1 ORDER BY assetId") suspend fun visualCandidates(): List<MediaAsset>
  @Query("SELECT * FROM media_asset WHERE readable=1 AND bytes>0 AND bytes IN (SELECT bytes FROM media_asset WHERE readable=1 AND bytes>0 GROUP BY bytes HAVING COUNT(*)>1) ORDER BY bytes,assetId") suspend fun exactCandidates(): List<MediaAsset>
+ @Query("SELECT * FROM media_asset WHERE assetId IN (:ids)") suspend fun byIds(ids: List<String>): List<MediaAsset>
  @Query("SELECT * FROM scan_cache WHERE `key` IN (:keys)") suspend fun cached(keys: List<String>): List<ScanCache>
  @Upsert suspend fun saveCache(items: List<ScanCache>)
  @Query("DELETE FROM scan_cache WHERE `key` NOT IN (SELECT assetId FROM media_asset)") suspend fun pruneCache()

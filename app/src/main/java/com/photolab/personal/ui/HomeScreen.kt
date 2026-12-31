@@ -1,0 +1,447 @@
+package com.photolab.personal.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.photolab.personal.PhotoScope
+import com.photolab.personal.ScanStage
+import com.photolab.personal.data.DisplayFormat
+import com.photolab.personal.data.IndexProgress
+import com.photolab.personal.data.ReviewGroup
+
+@Composable
+fun HomeScreen(
+    scope: PhotoScope,
+    running: Boolean,
+    stage: ScanStage,
+    progress: IndexProgress,
+    stepDone: Int,
+    stepTotal: Int,
+    groups: List<ReviewGroup>,
+    message: String,
+    listNotice: String?,
+    archived: Boolean,
+    restored: Boolean,
+    onRequestPermission: () -> Unit,
+    onStartScan: () -> Unit,
+    onCancel: () -> Unit,
+    onOpenResults: (String) -> Unit
+) {
+    val scroll = rememberScrollState()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scroll)
+            .padding(horizontal = 20.dp)
+            .padding(top = 4.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        HeroCard(
+            scope = scope,
+            running = running,
+            stage = stage,
+            progress = progress,
+            groups = groups,
+            archived = archived,
+            restored = restored,
+            message = message,
+            onOpenResults = onOpenResults
+        )
+        if (scope != PhotoScope.FULL) {
+            PermissionCard(scope = scope, onRequestPermission = onRequestPermission)
+        }
+        ScanCard(
+            scope = scope,
+            running = running,
+            stage = stage,
+            progress = progress,
+            stepDone = stepDone,
+            stepTotal = stepTotal,
+            groups = groups,
+            onStartScan = onStartScan,
+            onCancel = onCancel
+        )
+        if (listNotice != null) NoticeBanner(listNotice, BannerTone.WARNING)
+        if (restored) NoticeBanner("백업에서 복원된 결과 · 사진이 바뀌었다면 다시 분석해 주세요", BannerTone.INFO)
+        if (archived && !restored) NoticeBanner("이전 분석 기록 · 최신 상태 확인은 재분석 필요", BannerTone.WARNING)
+        if (message.isNotBlank()) {
+            NoticeBanner(
+                text = message,
+                tone = if (message.startsWith("분석 실패")) BannerTone.ERROR else BannerTone.INFO
+            )
+        }
+        if (groups.isNotEmpty() && !running) {
+            OutlinedButton(
+                onClick = { onOpenResults("A") },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text("결과 탭에서 보기", fontWeight = FontWeight.SemiBold)
+            }
+        }
+        FooterNote()
+    }
+}
+
+@Composable
+private fun HeroCard(
+    scope: PhotoScope,
+    running: Boolean,
+    stage: ScanStage,
+    progress: IndexProgress,
+    groups: List<ReviewGroup>,
+    archived: Boolean,
+    restored: Boolean,
+    message: String,
+    onOpenResults: (String) -> Unit
+) {
+    val dark = isSystemInDarkTheme()
+    val heroStart = if (dark) Color(0xFF1E355E) else Color(0xFF2E62D9)
+    val heroEnd = if (dark) Color(0xFF17324D) else Color(0xFF4C8DF0)
+    val onHero = Color.White
+    val reclaimable = DisplayFormat.reclaimableBytes(groups)
+    val status = homeStatus(running, stage, archived, restored, message)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(Brush.linearGradient(listOf(heroStart, heroEnd)))
+            .padding(20.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "확보 가능 용량",
+                        color = onHero.copy(alpha = 0.80f),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (groups.isEmpty()) "—" else DisplayFormat.formatBytes(reclaimable),
+                        color = onHero,
+                        style = MaterialTheme.typography.displaySmall,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "원본 보존 기준 · 대표 제외 용량",
+                        color = onHero.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.16f)) {
+                    Text(
+                        text = status,
+                        color = onHero,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HeroMiniStat(
+                    label = "수집 사진",
+                    value = if (progress.scanned > 0) "${DisplayFormat.countLabel(progress.scanned)}장" else "—",
+                    modifier = Modifier.weight(1f),
+                    tint = onHero
+                )
+                HeroMiniStat(
+                    label = "정리 후보",
+                    value = if (groups.isEmpty()) "—" else "${DisplayFormat.countLabel(groups.sumOf { it.ids.size })}장",
+                    modifier = Modifier.weight(1f),
+                    tint = onHero
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("A", "B", "C").forEach { type ->
+                    val rows = groups.filter { it.type == type }
+                    val enabled = rows.isNotEmpty()
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White.copy(alpha = if (enabled) 0.14f else 0.07f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = enabled) { onOpenResults(type) }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(heroTypeColor(type))
+                                )
+                                Text(
+                                    text = DisplayFormat.typeShortLabel(type),
+                                    color = onHero.copy(alpha = 0.86f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = "${DisplayFormat.countLabel(rows.size)}그룹",
+                                color = onHero,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "${DisplayFormat.countLabel(rows.sumOf { it.ids.size })}장",
+                                color = onHero.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroMiniStat(label: String, value: String, modifier: Modifier = Modifier, tint: Color) {
+    Column(modifier) {
+        Text(label, color = tint.copy(alpha = 0.72f), style = MaterialTheme.typography.labelSmall)
+        Text(value, color = tint, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun PermissionCard(scope: PhotoScope, onRequestPermission: () -> Unit) {
+    SectionCard(title = "사진 접근 권한") {
+        Text(
+            text = when (scope) {
+                PhotoScope.PARTIAL -> "선택한 사진만 접근할 수 있습니다. 모든 사진을 분석하려면 전체 사진 접근 권한을 허용해 주세요."
+                else -> "사진 목록을 분석하려면 사진 접근 권한이 필요합니다. 사진은 외부로 전송하지 않습니다."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FilledTonalButton(
+            onClick = onRequestPermission,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Text("사진 접근 권한 요청", fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun ScanCard(
+    scope: PhotoScope,
+    running: Boolean,
+    stage: ScanStage,
+    progress: IndexProgress,
+    stepDone: Int,
+    stepTotal: Int,
+    groups: List<ReviewGroup>,
+    onStartScan: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    SectionCard {
+        if (running) {
+            val label = when (stage) {
+                ScanStage.INDEXING -> "사진 목록 수집 중"
+                ScanStage.HASHING -> "완전 중복 해시 검사 중"
+                ScanStage.PREPARING_VISUAL -> "유사 분석 준비 중"
+                ScanStage.VISUAL -> "유사 사진 분석 중"
+                else -> "분석 중"
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.5.dp, color = scheme.primary)
+                Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            when (stage) {
+                ScanStage.INDEXING -> {
+                    IndeterminateBar()
+                    Text(
+                        "수집 ${DisplayFormat.countLabel(progress.scanned)}장 · 헤더 확인 ${DisplayFormat.countLabel(progress.valid)}장 · 오류 ${progress.errors}장 · 재사용 ${progress.reused}장",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+                ScanStage.HASHING -> {
+                    val total = stepTotal.coerceAtLeast(0)
+                    if (total > 0) DeterminateBar(stepDone.toFloat() / total.toFloat()) else IndeterminateBar()
+                    Text(
+                        "해시 검사 ${DisplayFormat.countLabel(stepDone)} / ${DisplayFormat.countLabel(total)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "사진 ${DisplayFormat.countLabel(progress.scanned)}장 · 헤더 오류 ${progress.errors}장",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+                ScanStage.PREPARING_VISUAL -> {
+                    IndeterminateBar()
+                    Text(
+                        "유사 사진 분석을 준비하는 중입니다",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+                ScanStage.VISUAL -> {
+                    val total = stepTotal.coerceAtLeast(0)
+                    if (total > 0) DeterminateBar(stepDone.toFloat() / total.toFloat()) else IndeterminateBar()
+                    Text(
+                        "유사 분석 ${DisplayFormat.countLabel(stepDone)} / ${DisplayFormat.countLabel(total)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                else -> IndeterminateBar()
+            }
+            OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth().height(54.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("중단", fontWeight = FontWeight.SemiBold)
+            }
+        } else {
+            val hasGroups = groups.isNotEmpty()
+            Button(
+                onClick = onStartScan,
+                enabled = scope != PhotoScope.DENIED,
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Icon(
+                    imageVector = if (hasGroups) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (hasGroups) "다시 분석" else "사진 목록 분석",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (progress.complete || hasGroups) {
+                Text(
+                    "사진 ${DisplayFormat.countLabel(progress.scanned)}장 · 헤더 확인 ${DisplayFormat.countLabel(progress.valid)}장 · 오류 ${progress.errors}장 · 재사용 ${progress.reused}장",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = when (scope) {
+                        PhotoScope.FULL -> "기기 안에서만 분석하며 원본은 바꾸지 않습니다"
+                        PhotoScope.PARTIAL -> "선택한 사진만 분석합니다 · 전체 분석은 모든 사진 접근 권한이 필요합니다"
+                        PhotoScope.DENIED -> "사진 접근 권한을 허용하면 분석을 시작할 수 있습니다"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IndeterminateBar() {
+    LinearProgressIndicator(
+        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)),
+        color = MaterialTheme.colorScheme.primary,
+        trackColor = MaterialTheme.colorScheme.surfaceVariant
+    )
+}
+
+@Composable
+private fun DeterminateBar(fraction: Float) {
+    LinearProgressIndicator(
+        progress = { fraction.coerceIn(0f, 1f) },
+        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)),
+        color = MaterialTheme.colorScheme.primary,
+        trackColor = MaterialTheme.colorScheme.surfaceVariant
+    )
+}
+
+@Composable
+private fun FooterNote() {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+    ) {
+        Icon(
+            Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+            modifier = Modifier.size(13.dp)
+        )
+        Text(
+            text = "원본 보호 · 휴지통 이동은 사용자 승인 후 · 인터넷 권한 없음",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+        )
+    }
+}
+
+private fun homeStatus(running: Boolean, stage: ScanStage, archived: Boolean, restored: Boolean, message: String): String = when {
+    running -> "분석 중"
+    stage == ScanStage.DONE -> "분석 완료"
+    stage == ScanStage.FAILED -> "분석 실패"
+    stage == ScanStage.CANCELLED -> "중단됨"
+    restored -> "복원됨"
+    archived -> "이전 기록"
+    else -> "대기 중"
+}

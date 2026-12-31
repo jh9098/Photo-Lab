@@ -41,34 +41,81 @@ class ReviewStore(context: Context) {
         prefs.edit().putString(g.key, id).apply()
     }
 
-    fun save(groups: List<ReviewGroup>) {
-        val array = JSONArray()
-        groups.forEach { g ->
-            val bytes = JSONObject()
-            g.bytes.forEach { (id, value) -> bytes.put(id, value) }
-            val revisions = JSONObject()
-            g.revisions.forEach { (id, value) -> revisions.put(id, value) }
-            array.put(
-                JSONObject()
-                    .put("type", g.type)
-                    .put("ids", JSONArray(g.ids))
-                    .put("keep", g.recommended)
-                    .put("bytes", bytes)
-                    .put("rev", revisions)
-            )
-        }
+    fun selections(groups: List<ReviewGroup>): Map<String, String> = groups.associate { it.key to selected(it) }
+
+    fun save(groups: List<ReviewGroup>, meta: Map<String, AssetDisplayMeta> = emptyMap()) {
         // Keep the user's selection only for groups whose key (type + ids + revision + size) is unchanged.
         // Changed or removed groups lose their selection and fall back to the recommendation (re-review).
+        // The snapshot array format ("type"/"ids"/"keep"/"bytes"/"rev") is unchanged from DEV09/DEV10;
+        // display metadata is stored separately under "meta" so older snapshots still load (meta resolved
+        // later from the Room/MediaStore lookup).
         val keepKeys = groups.map { it.key }.toSet()
         val preserved = prefs.all.filter { (key, value) -> key in keepKeys && value is String }
-        val editor = prefs.edit().clear().putString("snapshot", array.toString())
+        val editor = prefs.edit().clear()
+            .putString("snapshot", groupsJson(groups))
+            .putString("meta", metaJson(meta))
         preserved.forEach { (key, value) -> editor.putString(key, value as String) }
         editor.apply()
     }
 
     fun load(): List<ReviewGroup> = runCatching {
-        val array = JSONArray(prefs.getString("snapshot", "[]"))
-        List(array.length()) { i ->
+        parseGroups(JSONArray(prefs.getString("snapshot", "[]")))
+    }.getOrDefault(emptyList())
+
+    fun loadMeta(): Map<String, AssetDisplayMeta> = runCatching {
+        val text = prefs.getString("meta", null) ?: return emptyMap()
+        val root = JSONObject(text)
+        val result = HashMap<String, AssetDisplayMeta>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val id = keys.next()
+            val m = root.optJSONObject(id) ?: continue
+            result[id] = AssetDisplayMeta(
+                name = m.optString("name", ""),
+                folder = m.optString("folder", ""),
+                width = m.optInt("width", 0),
+                height = m.optInt("height", 0),
+                bytes = m.optLong("bytes", 0L),
+                takenAt = if (m.has("takenAt") && !m.isNull("takenAt")) m.optLong("takenAt") else null
+            )
+        }
+        result
+    }.getOrDefault(emptyMap())
+
+    // Replace stored snapshot with the groups/selections of a verified backup.
+    fun restore(snapshot: ReviewSnapshot) {
+        val editor = prefs.edit().clear()
+            .putString("snapshot", groupsJson(snapshot.groups))
+            .putString("meta", metaJson(snapshot.meta))
+        snapshot.selections.forEach { (key, id) -> editor.putString(key, id) }
+        editor.apply()
+    }
+
+    fun clear() {
+        prefs.edit().clear().apply()
+    }
+
+    companion object {
+        fun groupsJson(groups: List<ReviewGroup>): String {
+            val array = JSONArray()
+            groups.forEach { g ->
+                val bytes = JSONObject()
+                g.bytes.forEach { (id, value) -> bytes.put(id, value) }
+                val revisions = JSONObject()
+                g.revisions.forEach { (id, value) -> revisions.put(id, value) }
+                array.put(
+                    JSONObject()
+                        .put("type", g.type)
+                        .put("ids", JSONArray(g.ids))
+                        .put("keep", g.recommended)
+                        .put("bytes", bytes)
+                        .put("rev", revisions)
+                )
+            }
+            return array.toString()
+        }
+
+        fun parseGroups(array: JSONArray): List<ReviewGroup> = List(array.length()) { i ->
             val o = array.getJSONObject(i)
             val idsJson = o.getJSONArray("ids")
             val ids = List(idsJson.length()) { idsJson.getString(it) }
@@ -80,9 +127,20 @@ class ReviewStore(context: Context) {
             } else emptyMap()
             ReviewGroup(o.getString("type"), ids, o.getString("keep"), bytes, revisions)
         }
-    }.getOrDefault(emptyList())
 
-    fun clear() {
-        prefs.edit().clear().apply()
+        fun metaJson(meta: Map<String, AssetDisplayMeta>): String {
+            val root = JSONObject()
+            meta.forEach { (id, m) ->
+                val o = JSONObject()
+                    .put("name", m.name)
+                    .put("folder", m.folder)
+                    .put("width", m.width)
+                    .put("height", m.height)
+                    .put("bytes", m.bytes)
+                if (m.takenAt != null) o.put("takenAt", m.takenAt)
+                root.put(id, o)
+            }
+            return root.toString()
+        }
     }
 }
