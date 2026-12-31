@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "com.photolab.personal"
  compileSdk = 35
- defaultConfig { applicationId = "com.photolab.personal"; minSdk = 29; targetSdk = 35; versionCode = 13; versionName = "0.1.0-dev13" }
+ defaultConfig { applicationId = "com.photolab.personal"; minSdk = 29; targetSdk = 35; versionCode = 14; versionName = "0.1.0-dev14" }
  buildFeatures { compose = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
@@ -19,5 +19,9 @@ dependencies {
  implementation("androidx.room:room-runtime:2.6.1")
  implementation("androidx.room:room-ktx:2.6.1")
  ksp("androidx.room:room-compiler:2.6.1")
+ // DEV14: bundled (standalone, offline) ML Kit models — no Play Services network download at runtime.
+ // Their transitive manifests declare INTERNET / ACCESS_NETWORK_STATE; AndroidManifest.xml removes both.
+ implementation("com.google.mlkit:image-labeling:17.0.9")
+ implementation("com.google.mlkit:face-detection:16.1.7")
  testImplementation("junit:junit:4.13.2")
 }

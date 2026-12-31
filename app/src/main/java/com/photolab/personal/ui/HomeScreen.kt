@@ -1,5 +1,6 @@
 package com.photolab.personal.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.photolab.personal.PhotoScope
 import com.photolab.personal.ScanStage
 import com.photolab.personal.data.DisplayFormat
@@ -66,6 +68,7 @@ fun HomeScreen(
     onStartScan: () -> Unit,
     onCancel: () -> Unit,
     onOpenResults: (String) -> Unit,
+    onOpenCategory: () -> Unit,
     onOpenFileDup: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenQuality: () -> Unit
@@ -106,6 +109,7 @@ fun HomeScreen(
             onCancel = onCancel
         )
         QuickToolsCard(
+            onOpenCategory = onOpenCategory,
             onOpenFileDup = onOpenFileDup,
             onOpenStorage = onOpenStorage,
             onOpenQuality = onOpenQuality
@@ -135,16 +139,24 @@ fun HomeScreen(
 
 @Composable
 private fun QuickToolsCard(
+    onOpenCategory: () -> Unit,
     onOpenFileDup: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenQuality: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    SectionCard(title = "정리 도구", trailing = { Pill("DEV13", scheme.primaryContainer, scheme.onPrimaryContainer) }) {
+    SectionCard(title = "정리 도구", trailing = { Pill("DEV14", scheme.primaryContainer, scheme.onPrimaryContainer) }) {
         ToolEntry(
-            title = "파일 정리",
-            subtitle = "폴더를 골라 중복 일반 파일 찾기 · 저장소 권한 불필요",
-            onClick = onOpenFileDup
+            title = "AI 사진 분류",
+            subtitle = "온디바이스 · 인물 / 아이 후보 / 풍경 / 음식 / 문서 / 물건",
+            badge = "NEW",
+            highlight = true,
+            onClick = onOpenCategory
+        )
+        ToolEntry(
+            title = "B컷 · 스크린샷",
+            subtitle = "흔들린·어두운 사진, 오래된 스크린샷 후보 찾기",
+            onClick = onOpenQuality
         )
         ToolEntry(
             title = "용량 리포트",
@@ -152,37 +164,67 @@ private fun QuickToolsCard(
             onClick = onOpenStorage
         )
         ToolEntry(
-            title = "B컷 · 스크린샷",
-            subtitle = "흔들린·어두운 사진, 오래된 스크린샷 후보 찾기",
-            onClick = onOpenQuality
+            title = "파일 정리 (중복 파일)",
+            subtitle = "폴더를 골라 중복 일반 파일 찾기 · 저장소 권한 불필요",
+            onClick = onOpenFileDup
         )
     }
 }
 
 @Composable
-private fun ToolEntry(title: String, subtitle: String, onClick: () -> Unit) {
+private fun ToolEntry(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    badge: String? = null,
+    highlight: Boolean = false
+) {
     val scheme = MaterialTheme.colorScheme
+    val container = if (highlight) scheme.primaryContainer else scheme.surfaceVariant
+    val titleColor = if (highlight) scheme.onPrimaryContainer else scheme.onSurface
+    val subColor = if (highlight) scheme.onPrimaryContainer.copy(alpha = 0.82f) else scheme.onSurfaceVariant
     Surface(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onClick() },
         shape = RoundedCornerShape(16.dp),
-        color = scheme.surfaceVariant
+        color = container,
+        border = if (highlight) BorderStroke(1.dp, scheme.primary.copy(alpha = 0.35f)) else null
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = if (highlight) 12.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (highlight) {
+                Box(
+                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(scheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("✨", fontSize = 17.sp)
+                }
+            }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (badge != null) Pill(badge, scheme.primary, scheme.onPrimary)
+                }
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
+                    color = subColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Pill("열기", scheme.primaryContainer, scheme.onPrimaryContainer)
+            if (highlight) Pill("시작", scheme.primary, scheme.onPrimary)
+            else Pill("열기", scheme.primaryContainer, scheme.onPrimaryContainer)
         }
     }
 }

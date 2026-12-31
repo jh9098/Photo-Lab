@@ -37,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.photolab.personal.data.AssetDisplayMeta
+import com.photolab.personal.data.CategoryCache
+import com.photolab.personal.data.CategoryPhoto
 import com.photolab.personal.data.CollectionChangePolicy
 import com.photolab.personal.data.DisplayFormat
 import com.photolab.personal.data.ExactAnalyzer
@@ -46,6 +48,9 @@ import com.photolab.personal.data.FileDupGroup
 import com.photolab.personal.data.FileDupScanner
 import com.photolab.personal.data.IndexProgress
 import com.photolab.personal.data.MetaLookup
+import com.photolab.personal.data.PhotoCategory
+import com.photolab.personal.data.PhotoCategoryRules
+import com.photolab.personal.data.PhotoClassifier
 import com.photolab.personal.data.PhotoIndexer
 import com.photolab.personal.data.ReviewGroup
 import com.photolab.personal.data.ReviewSnapshot
@@ -64,6 +69,7 @@ import com.photolab.personal.data.VisualResult
 import com.photolab.personal.data.toDisplayMeta
 import com.photolab.personal.ui.BannerTone
 import com.photolab.personal.ui.BrandHeader
+import com.photolab.personal.ui.CategoryScreen
 import com.photolab.personal.ui.FileDupScreen
 import com.photolab.personal.ui.HomeScreen
 import com.photolab.personal.ui.PhotoLabTheme
@@ -74,14 +80,15 @@ import com.photolab.personal.ui.StorageReportScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 enum class ScanStage { IDLE, INDEXING, HASHING, PREPARING_VISUAL, VISUAL, VIDEO, DONE, CANCELLED, FAILED }
 
-// DEV13 tool screens opened from the home tab (full-screen subscreens above the 3-tab layout).
-enum class ToolScreen { FILE_DUP, STORAGE, QUALITY }
+// Tool screens opened from the home tab (full-screen subscreens above the 3-tab layout).
+enum class ToolScreen { FILE_DUP, STORAGE, QUALITY, CATEGORY }
 
 class MainActivity : ComponentActivity() {
     private var scope by mutableStateOf(PhotoScope.DENIED)
@@ -145,6 +152,17 @@ class MainActivity : ComponentActivity() {
     private var qualitySelected by mutableStateOf<Set<String>>(emptySet())
     private var qualityNotice by mutableStateOf<String?>(null)
     private var qualityJob: Job? = null
+
+    // 4) DEV14 on-device AI photo classification (ML Kit bundled models, offline)
+    private var categoryRunning by mutableStateOf(false)
+    private var categoryDone by mutableStateOf(0)
+    private var categoryTotal by mutableStateOf(0)
+    private var categoryPhotos by mutableStateOf<List<CategoryPhoto>>(emptyList())
+    private var categoryAnalyzed by mutableStateOf(false)
+    private var categoryCounts by mutableStateOf<Map<PhotoCategory, Int>>(emptyMap())
+    private var categorySelected by mutableStateOf<Set<String>>(emptySet())
+    private var categoryNotice by mutableStateOf<String?>(null)
+    private var categoryJob: Job? = null
 
     // Shared OS trash queue for the storage report / B-cut screens (MediaStore.createTrashRequest)
     private var toolPendingTrash: List<String>? = null
@@ -329,6 +347,8 @@ class MainActivity : ComponentActivity() {
             job?.cancel()
             qualityJob?.cancel()
             qualityRunning = false
+            categoryJob?.cancel()
+            categoryRunning = false
             progress = IndexProgress()
             exact = null
             visual = null
@@ -346,6 +366,10 @@ class MainActivity : ComponentActivity() {
             qualityAnalyzed = false
             qualityItems = emptyList()
             qualitySelected = emptySet()
+            categoryAnalyzed = false
+            categoryPhotos = emptyList()
+            categorySelected = emptySet()
+            categoryCounts = emptyMap()
         }
         scope = next
         videoGranted = videoAllowed()
@@ -494,6 +518,26 @@ class MainActivity : ComponentActivity() {
                                         onToggle = { key -> toggleQualitySelected(key) },
                                         onTrash = { keys -> requestToolTrash(ToolScreen.QUALITY, keys) }
                                     )
+                                    ToolScreen.CATEGORY -> CategoryScreen(
+                                        hasPhotoAccess = scope != PhotoScope.DENIED,
+                                        running = categoryRunning,
+                                        done = categoryDone,
+                                        total = categoryTotal,
+                                        photos = categoryPhotos,
+                                        analyzed = categoryAnalyzed,
+                                        liveCounts = categoryCounts,
+                                        selected = categorySelected,
+                                        notice = categoryNotice,
+                                        trashMessage = if (toolTrashKind == ToolScreen.CATEGORY) toolTrashMessage else null,
+                                        trashTone = toolTrashTone,
+                                        onBack = { if (!categoryRunning) tool = null },
+                                        onRequestPermission = { ask() },
+                                        onStart = { startCategoryAnalysis() },
+                                        onCancel = { categoryJob?.cancel() },
+                                        onToggle = { id -> toggleCategorySelected(id) },
+                                        onClearSelection = { categorySelected = emptySet() },
+                                        onTrash = { ids -> requestToolTrash(ToolScreen.CATEGORY, ids) }
+                                    )
                                 }
                             } else when (tab) {
                                 0 -> HomeScreen(
@@ -520,7 +564,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenFileDup = { openTool(ToolScreen.FILE_DUP) },
                                     onOpenStorage = { openTool(ToolScreen.STORAGE) },
-                                    onOpenQuality = { openTool(ToolScreen.QUALITY) }
+                                    onOpenQuality = { openTool(ToolScreen.QUALITY) },
+                                    onOpenCategory = { openTool(ToolScreen.CATEGORY) }
                                 )
                                 1 -> ResultsScreen(
                                     scope = scope,
@@ -698,6 +743,10 @@ class MainActivity : ComponentActivity() {
             }
             ToolScreen.QUALITY -> qualityNotice = null
             ToolScreen.FILE_DUP -> {}
+            ToolScreen.CATEGORY -> {
+                categoryNotice = null
+                loadCategoryCache()
+            }
         }
     }
 
@@ -874,6 +923,93 @@ class MainActivity : ComponentActivity() {
         qualitySelected = if (key in qualitySelected) qualitySelected - key else qualitySelected + key
     }
 
+    // 4) DEV14 on-device AI photo classification (bundled ML Kit models, fully offline)
+
+    // Shows the last full-library result instantly when a cache exists (no ML Kit re-run).
+    private fun loadCategoryCache() {
+        if (categoryRunning || categoryAnalyzed || categoryPhotos.isNotEmpty()) return
+        if (scope != PhotoScope.FULL) return
+        lifecycleScope.launch {
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { CategoryCache.load(applicationContext) }.getOrNull()
+            }
+            if (!categoryRunning && !categoryAnalyzed && categoryPhotos.isEmpty() && !cached.isNullOrEmpty()) {
+                categoryPhotos = cached
+                categoryCounts = PhotoCategoryRules.countMap(cached)
+                categoryAnalyzed = true
+            }
+        }
+    }
+
+    private fun startCategoryAnalysis() {
+        if (categoryRunning) return
+        if (scope == PhotoScope.DENIED) {
+            categoryNotice = "사진 접근 권한을 허용하면 AI 분류를 시작할 수 있습니다"
+            return
+        }
+        val initial = scope
+        categoryRunning = true; categoryDone = 0; categoryTotal = 0
+        categoryPhotos = emptyList(); categorySelected = emptySet(); categoryCounts = emptyMap()
+        categoryNotice = null; categoryAnalyzed = false
+        categoryJob = lifecycleScope.launch {
+            // Collected on the IO thread so a cancelled run still knows what was classified so far.
+            val partial = java.util.Collections.synchronizedList(ArrayList<CategoryPhoto>())
+            try {
+                val result = PhotoClassifier(applicationContext).analyze(
+                    checkScope = { currentScope() == initial },
+                    onProgress = { done, total, counts ->
+                        withContext(Dispatchers.Main) {
+                            categoryDone = done
+                            categoryTotal = total
+                            categoryCounts = counts
+                        }
+                    },
+                    onPhoto = { photo -> partial.add(photo) }
+                )
+                categoryPhotos = result
+                categoryCounts = PhotoCategoryRules.countMap(result)
+                categoryAnalyzed = result.isNotEmpty()
+                categorySelected = emptySet()
+                if (result.isEmpty()) {
+                    categoryNotice = "분류할 사진이 없습니다"
+                } else if (initial == PhotoScope.FULL) {
+                    withContext(Dispatchers.IO) { runCatching { CategoryCache.save(applicationContext, result) } }
+                }
+            } catch (e: CancellationException) {
+                val kept = synchronized(partial) { partial.toList() }
+                if (kept.isNotEmpty()) {
+                    categoryPhotos = kept
+                    categoryCounts = PhotoCategoryRules.countMap(kept)
+                    categoryAnalyzed = true
+                    categoryNotice = "분류를 중단했습니다 · ${DisplayFormat.countLabel(kept.size)}장까지 분류됨"
+                    if (initial == PhotoScope.FULL) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            runCatching { CategoryCache.save(applicationContext, kept) }
+                        }
+                    }
+                } else {
+                    categoryNotice = "분류를 중단했습니다"
+                }
+                throw e
+            } catch (e: Exception) {
+                val kept = synchronized(partial) { partial.toList() }
+                if (kept.isNotEmpty()) {
+                    categoryPhotos = kept
+                    categoryCounts = PhotoCategoryRules.countMap(kept)
+                    categoryAnalyzed = true
+                }
+                categoryNotice = "AI 분류 실패: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                categoryRunning = false
+            }
+        }
+    }
+
+    private fun toggleCategorySelected(id: String) {
+        if (categoryPhotos.none { it.id == id }) return
+        categorySelected = if (id in categorySelected) categorySelected - id else categorySelected + id
+    }
+
     // Shared OS trash flow for tool screens (keys are "i:volume:id" for photos, "v:volume:id" for videos)
 
     private fun toolKeyToUri(key: String): Uri? {
@@ -949,6 +1085,17 @@ class MainActivity : ComponentActivity() {
             ToolScreen.QUALITY -> {
                 qualityItems = qualityItems.filter { it.key !in removed }
                 qualitySelected = qualitySelected - removed
+            }
+            ToolScreen.CATEGORY -> {
+                categoryPhotos = categoryPhotos.filter { it.id !in removed }
+                categorySelected = categorySelected - removed
+                categoryCounts = PhotoCategoryRules.countMap(categoryPhotos)
+                if (scope == PhotoScope.FULL && categoryPhotos.isNotEmpty()) {
+                    val snapshot = categoryPhotos
+                    lifecycleScope.launch {
+                        withContext(Dispatchers.IO) { runCatching { CategoryCache.save(applicationContext, snapshot) } }
+                    }
+                }
             }
             else -> {}
         }
