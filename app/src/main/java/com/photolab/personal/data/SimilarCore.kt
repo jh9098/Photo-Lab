@@ -1,6 +1,6 @@
 package com.photolab.personal.data
 
-data class SimilarItem(val id:String,val takenAt:Long?,val pixels:Long,val favorite:Boolean,val camera:Boolean,val bytes:Long)
+data class SimilarItem(val id:String,val takenAt:Long?,val pixels:Long,val favorite:Boolean,val camera:Boolean,val bytes:Long,val revision:Long=0)
 data class SimilarGroup(val type:String,val keep:SimilarItem,val members:List<SimilarItem>)
 data class VisualPair(val first:String,val second:String,val score:Double)
 object SimilarCore {

@@ -7,4 +7,9 @@ class PermissionPolicyTest {
  @Test fun partial() { assertEquals(PhotoScope.PARTIAL, PermissionPolicy.resolve(34,false,false,true)) }
  @Test fun denied() { assertEquals(PhotoScope.DENIED, PermissionPolicy.resolve(35,false,false,false)) }
  @Test fun unsupportedPartial() { assertEquals(PhotoScope.DENIED, PermissionPolicy.resolve(33,false,false,true)) }
+ @Test fun android14ImagesGrantedIsFull() { assertEquals(PhotoScope.FULL, PermissionPolicy.resolve(34,false,true,false)) }
+ @Test fun android14LegacyFlagIsIgnored() { assertEquals(PhotoScope.DENIED, PermissionPolicy.resolve(34,true,false,false)) }
+ @Test fun android12NeedsLegacyGrant() { assertEquals(PhotoScope.DENIED, PermissionPolicy.resolve(32,false,true,true)) }
+ @Test fun android10LegacyGrantIsFull() { assertEquals(PhotoScope.FULL, PermissionPolicy.resolve(29,true,false,false)) }
+ @Test fun android10DeniedWithoutAnyGrant() { assertEquals(PhotoScope.DENIED, PermissionPolicy.resolve(29,false,false,false)) }
 }

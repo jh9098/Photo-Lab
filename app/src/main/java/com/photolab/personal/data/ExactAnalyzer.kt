@@ -19,7 +19,7 @@ class ExactAnalyzer(private val context:Context){
    val hash=try { val before=metadata(uri); if(before==null || before[0]!=a.bytes || before[1]*1000!=a.modifiedAt || (Build.VERSION.SDK_INT>=30 && (before[2]!=a.revision || before[3]!=a.generationAdded))) null else {
     val h=resolver.openInputStream(uri)?.use { ExactCore.digest(it,a.bytes,::check) }; if(metadata(uri)==before) h else null
    } } catch(e:java.io.IOException){null} catch(e:SecurityException){check();null}
-   if(hash==null)errors++ else hashed.add(ExactItem(a.assetId,a.bytes,a.favorite==true,a.relativePath?.startsWith("DCIM/Camera/",true)==true) to hash)
+   if(hash==null)errors++ else hashed.add(ExactItem(a.assetId,a.bytes,a.favorite==true,a.relativePath?.startsWith("DCIM/Camera/",true)==true,a.revision) to hash)
    done++; if(done%10==0 || done==candidates.size)progress(done,candidates.size)
   }
   check(); if(MediaStore.getExternalVolumeNames(context)!=volumes || stamp()!=initial) error("사진 목록 변경: 다시 분석하세요")

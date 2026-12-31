@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "com.photolab.personal"
  compileSdk = 35
- defaultConfig { applicationId = "com.photolab.personal"; minSdk = 29; targetSdk = 35; versionCode = 8; versionName = "0.1.0-dev08" }
+ defaultConfig { applicationId = "com.photolab.personal"; minSdk = 29; targetSdk = 35; versionCode = 9; versionName = "0.1.0-dev09" }
  buildFeatures { compose = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }

@@ -23,7 +23,7 @@ class VisualAnalyzer(private val context:Context){
   if(f==null)errors++ else {val time=a.takenAt?.takeIf{it>0};while(recent.isNotEmpty() && (time==null || time-(times[recent.first] ?: 0)>120000))recent.removeFirst()
    val candidates=(p.find(f.p,8)+d.find(f.d,8)+recent.toList()).distinct();for(j in candidates){check();val score=VisualCore.score(f,features[j]);val near=time!=null && times[j]?.let{kotlin.math.abs(time-it)<=120000}==true;val type=SimilarCore.classify(score,near);if(type!=null){val target=if(type=="B")pairs else similar;if(target.size<10000)target.add(VisualPair(ids[j],a.assetId,score))else truncated=true}};val index=features.size;p.add(f.p,index);d.add(f.d,index);features.add(f);ids.add(a.assetId);times.add(time);if(time!=null)recent.add(index)}
   if(i%20==0 || i==assets.lastIndex)progress(i+1,assets.size)
-  };check();if(MediaStore.getExternalVolumeNames(context)!=volumes || stamp()!=initial)error("사진 목록 변경: 다시 분석하세요");val items=assets.map{SimilarItem(it.assetId,it.takenAt,it.width.toLong()*it.height,it.favorite==true,it.relativePath?.startsWith("DCIM/Camera",true)==true,it.bytes)}
+  };check();if(MediaStore.getExternalVolumeNames(context)!=volumes || stamp()!=initial)error("사진 목록 변경: 다시 분석하세요");val items=assets.map{SimilarItem(it.assetId,it.takenAt,it.width.toLong()*it.height,it.favorite==true,it.relativePath?.startsWith("DCIM/Camera",true)==true,it.bytes,it.revision)}
   val blocked=exact.groups.flatMap{it.members}.map{it.id}.toSet();val b=SimilarCore.groups(items,pairs,"B",blocked);val c=SimilarCore.groups(items,similar,"C",blocked+b.flatMap{it.members}.map{it.id});VisualResult(pairs,errors,truncated,similar,b+c)
  }
 }

@@ -36,8 +36,9 @@ class PhotoIndexer(private val context: Context) {
      fun str(k: String): String? = indices[k]?.let { if(c.isNull(it)) null else c.getString(it) }
      fun num(k: String): Long? = indices[k]?.let { if(c.isNull(it)) null else c.getLong(it) }
      var cached = emptyMap<String, ScanCache>()
+     val canReuse = fullAccess && Build.VERSION.SDK_INT >= 30
      while(c.moveToNext()) {
-      if(c.position % 100 == 0) {
+      if(canReuse && c.position % 100 == 0) {
        val pos = c.position
        val keys = ArrayList<String>(100)
        do { keys.add("$volume:${num("_id")}") } while(keys.size < 100 && c.moveToNext())
@@ -52,12 +53,12 @@ class PhotoIndexer(private val context: Context) {
       val key = "$volume:$id"
       val fingerprint = RevisionPolicy.fingerprint(versions[volume], num("generation_added"), num("generation_modified"), num("date_added"), num("date_modified"), bytes, num("width"), num("height"), str("mime_type"), str("_display_name"))
       val old = cached[key]
-      val issue = if(fullAccess && Build.VERSION.SDK_INT >= 30 && RevisionPolicy.reusable(old?.fingerprint, fingerprint, old?.issue)) { reused++; null } else if(bytes <= 0) "EMPTY_OR_UNKNOWN_SIZE" else try {
+      val issue = if(canReuse && RevisionPolicy.reusable(old?.fingerprint, fingerprint, old?.issue)) { reused++; null } else if(bytes <= 0) "EMPTY_OR_UNKNOWN_SIZE" else try {
        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,options) } ?: Unit
        if(options.outWidth <= 0 || options.outHeight <= 0) "UNSUPPORTED_OR_INVALID_HEADER" else null
       } catch(e: SecurityException) { "ACCESS_DENIED" } catch(e: java.io.IOException) { "READ_FAILED" }
-      if(fullAccess) cacheBatch.add(ScanCache(key,fingerprint,issue))
+      if(canReuse) cacheBatch.add(ScanCache(key,fingerprint,issue))
       if(cacheBatch.size >= 100) flushCache()
       scanned++; if(issue == null) valid++ else errors++
       batch.add(MediaAsset("$volume:$id",volume,id,uri.toString(),str("_display_name") ?: "",str("mime_type"),bytes,(num("width") ?: 0).toInt(),(num("height") ?: 0).toInt(),num("datetaken")?.takeIf { it > 0 },(num("date_modified") ?: 0)*1000,num("generation_modified") ?: (num("date_modified") ?: 0),run,(num("date_added") ?: 0)*1000,str("relative_path"),str("bucket_id"),str("bucket_display_name"),num("generation_added"),num("is_favorite")?.let { it != 0L },issue == null,issue))

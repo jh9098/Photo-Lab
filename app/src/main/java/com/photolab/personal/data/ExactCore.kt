@@ -2,7 +2,7 @@ package com.photolab.personal.data
 import java.io.InputStream
 import java.security.MessageDigest
 
-data class ExactItem(val id:String,val bytes:Long,val favorite:Boolean=false,val camera:Boolean=false)
+data class ExactItem(val id:String,val bytes:Long,val favorite:Boolean=false,val camera:Boolean=false,val revision:Long=0)
 data class ExactGroup(val hash:String,val keep:ExactItem,val members:List<ExactItem>) { val potentialBytes:Long get() = members.filter { it.id != keep.id }.sumOf { it.bytes } }
 object ExactCore {
  fun digest(input:InputStream, expected:Long, check:()->Unit = {}):String? {
