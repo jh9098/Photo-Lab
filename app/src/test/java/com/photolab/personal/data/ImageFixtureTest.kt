@@ -4,149 +4,195 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.awt.Color
-import java.awt.RenderingHints
-import java.awt.image.BufferedImage
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import javax.imageio.IIOImage
-import javax.imageio.ImageIO
-import javax.imageio.ImageWriteParam
-import kotlin.random.Random
+import java.io.DataInputStream
+import java.util.zip.Inflater
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.round
 
-// Synthetic photo-like fixtures (gradient background + shapes), decoded and re-encoded on the host JVM.
-// These are synthetic images, not real gallery photos; Android ImageDecoder output is not exercised here.
+// Synthetic photo-like fixtures (see tools/make_fixtures.py) stored under src/test/resources/fixtures.
+// Variants (JPEG re-encode, resize, rotation, crop, brightness) were produced offline and saved as PNG,
+// then decoded here with a minimal 8-bit RGB PNG reader because Android unit tests have no java.awt.
+// These are synthetic images, not real gallery photos, and Android ImageDecoder output is not exercised.
 class ImageFixtureTest {
-    private fun scene(seed: Long, w: Int = 256, h: Int = 192): BufferedImage {
-        val rng = Random(seed)
-        val img = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
-        val g = img.createGraphics()
-        val top = IntArray(3) { rng.nextInt(256) }
-        val bottom = IntArray(3) { rng.nextInt(256) }
-        for (y in 0 until h) {
-            val t = y.toDouble() / h
-            g.color = Color(
-                (top[0] * (1 - t) + bottom[0] * t).toInt(),
-                (top[1] * (1 - t) + bottom[1] * t).toInt(),
-                (top[2] * (1 - t) + bottom[2] * t).toInt()
-            )
-            g.drawLine(0, y, w, y)
-        }
-        repeat(12) {
-            g.color = Color(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256))
-            val x = rng.nextInt(w)
-            val y = rng.nextInt(h)
-            val r = 8 + rng.nextInt(32)
-            if (rng.nextBoolean()) g.fillOval(x - r, y - r, 2 * r, 2 * r)
-            else g.fillRect(x - r, y - r, 2 * r, 2 * r)
-        }
-        g.dispose()
-        return img
+    private class RgbImage(val width: Int, val height: Int, val pixels: IntArray)
+
+    private fun load(name: String): RgbImage {
+        val stream = requireNotNull(javaClass.getResourceAsStream("/fixtures/$name")) { "missing fixture $name" }
+        return decodePng(stream.use { it.readBytes() })
     }
 
-    private fun jpeg(img: BufferedImage, quality: Float): BufferedImage {
-        val writer = ImageIO.getImageWritersByFormatName("jpg").next()
-        val param = writer.defaultWriteParam
-        param.compressionMode = ImageWriteParam.MODE_EXPLICIT
-        param.compressionQuality = quality
-        val out = ByteArrayOutputStream()
-        ImageIO.createImageOutputStream(out).use { stream ->
-            writer.output = stream
-            writer.write(null, IIOImage(img, null, null), param)
+    private fun decodePng(bytes: ByteArray): RgbImage {
+        val input = DataInputStream(bytes.inputStream())
+        val signature = ByteArray(8).also { input.readFully(it) }
+        require(signature.contentEquals(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))) { "not a PNG" }
+        var width = 0
+        var height = 0
+        val idat = ByteArrayOutputStream()
+        while (true) {
+            val length = input.readInt()
+            val type = ByteArray(4).also { input.readFully(it) }
+            val data = ByteArray(length).also { input.readFully(it) }
+            input.readInt() // CRC
+            when (type.toString(Charsets.US_ASCII)) {
+                "IHDR" -> {
+                    width = be32(data, 0)
+                    height = be32(data, 4)
+                    require(data[8].toInt() == 8 && data[9].toInt() == 2 && data[12].toInt() == 0) { "expected 8-bit RGB non-interlaced PNG" }
+                }
+                "IDAT" -> idat.write(data)
+                "IEND" -> break
+            }
         }
-        writer.dispose()
-        return requireNotNull(ImageIO.read(ByteArrayInputStream(out.toByteArray())))
+        val stride = width * 3
+        val raw = ByteArray(height * (stride + 1))
+        val inflater = Inflater()
+        try {
+            inflater.setInput(idat.toByteArray())
+            var offset = 0
+            while (offset < raw.size) {
+                val n = inflater.inflate(raw, offset, raw.size - offset)
+                if (n == 0) {
+                    if (inflater.finished()) break
+                    error("inflate stalled")
+                }
+                offset += n
+            }
+            require(offset == raw.size) { "unexpected PNG payload size" }
+        } finally {
+            inflater.end()
+        }
+        val out = ByteArray(height * stride)
+        for (y in 0 until height) {
+            val filter = raw[y * (stride + 1)].toInt() and 255
+            val src = y * (stride + 1) + 1
+            val dst = y * stride
+            for (x in 0 until stride) {
+                val left = if (x >= 3) out[dst + x - 3].toInt() and 255 else 0
+                val up = if (y > 0) out[dst - stride + x].toInt() and 255 else 0
+                val upLeft = if (x >= 3 && y > 0) out[dst - stride + x - 3].toInt() and 255 else 0
+                val value = raw[src + x].toInt() and 255
+                val decoded = when (filter) {
+                    0 -> value
+                    1 -> value + left
+                    2 -> value + up
+                    3 -> value + ((left + up) / 2)
+                    4 -> value + paeth(left, up, upLeft)
+                    else -> error("unsupported PNG filter $filter")
+                }
+                out[dst + x] = (decoded and 255).toByte()
+            }
+        }
+        val pixels = IntArray(width * height) { i ->
+            val r = out[i * 3].toInt() and 255
+            val g = out[i * 3 + 1].toInt() and 255
+            val b = out[i * 3 + 2].toInt() and 255
+            (r shl 16) or (g shl 8) or b
+        }
+        return RgbImage(width, height, pixels)
     }
 
-    private fun resize(img: BufferedImage, w: Int, h: Int): BufferedImage {
-        val out = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
-        val g = out.createGraphics()
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-        g.drawImage(img, 0, 0, w, h, null)
-        g.dispose()
+    private fun be32(data: ByteArray, offset: Int): Int =
+        ((data[offset].toInt() and 255) shl 24) or ((data[offset + 1].toInt() and 255) shl 16) or
+            ((data[offset + 2].toInt() and 255) shl 8) or (data[offset + 3].toInt() and 255)
+
+    private fun paeth(a: Int, b: Int, c: Int): Int {
+        val p = a + b - c
+        val pa = abs(p - a)
+        val pb = abs(p - b)
+        val pc = abs(p - c)
+        return if (pa <= pb && pa <= pc) a else if (pb <= pc) b else c
+    }
+
+    private fun downscale32(img: RgbImage): IntArray {
+        val tw = 32
+        val th = 32
+        val out = IntArray(tw * th)
+        fun channel(x: Int, y: Int, shift: Int): Int {
+            val cx = x.coerceIn(0, img.width - 1)
+            val cy = y.coerceIn(0, img.height - 1)
+            return (img.pixels[cy * img.width + cx] shr shift) and 255
+        }
+        for (ty in 0 until th) {
+            val sy = (ty + 0.5) * img.height / th - 0.5
+            val y0 = floor(sy).toInt()
+            val fy = sy - y0
+            for (tx in 0 until tw) {
+                val sx = (tx + 0.5) * img.width / tw - 0.5
+                val x0 = floor(sx).toInt()
+                val fx = sx - x0
+                fun mix(shift: Int): Int {
+                    val top = channel(x0, y0, shift) * (1 - fx) + channel(x0 + 1, y0, shift) * fx
+                    val bottom = channel(x0, y0 + 1, shift) * (1 - fx) + channel(x0 + 1, y0 + 1, shift) * fx
+                    return round(top * (1 - fy) + bottom * fy).toInt().coerceIn(0, 255)
+                }
+                out[ty * tw + tx] = (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
+            }
+        }
         return out
     }
 
-    private fun featureOf(img: BufferedImage): VisualFeature {
-        val small = resize(img, 32, 32)
-        val rgb = IntArray(1024)
-        small.getRGB(0, 0, 32, 32, rgb, 0, 32)
-        return VisualCore.feature(rgb, img.width.toDouble() / img.height)
+    private fun featureOf(img: RgbImage): VisualFeature =
+        VisualCore.feature(downscale32(img), img.width.toDouble() / img.height)
+
+    @Test fun fixtureDecoderReadsExpectedDimensions() {
+        val base = load("scene1.png")
+        assertEquals(192, base.width)
+        assertEquals(144, base.height)
+        assertEquals(192 * 144, base.pixels.size)
     }
 
     @Test fun jpegCompressionOfSameSceneIsVariantDuplicate() {
-        val base = featureOf(scene(1))
-        for (q in floatArrayOf(0.95f, 0.75f, 0.5f)) {
-            val score = VisualCore.score(base, featureOf(jpeg(scene(1), q)))
-            assertTrue("quality=$q score=$score", score >= 0.97)
-            assertEquals("quality=$q", "B", SimilarCore.classify(score, near = false))
+        val base = featureOf(load("scene1.png"))
+        for (name in listOf("scene1_q85.png", "scene1_q50.png")) {
+            val score = VisualCore.score(base, featureOf(load(name)))
+            assertTrue("$name score=$score", score >= 0.97)
+            assertEquals(name, "B", SimilarCore.classify(score, near = false))
         }
     }
 
     @Test fun downscaledCopyOfSameSceneIsVariantDuplicate() {
-        val orig = scene(1)
-        val base = featureOf(orig)
-        for (scale in doubleArrayOf(0.75, 0.5, 0.35)) {
-            val small = jpeg(resize(orig, (256 * scale).toInt(), (192 * scale).toInt()), 0.85f)
-            val score = VisualCore.score(base, featureOf(small))
-            assertTrue("scale=$scale score=$score", score >= 0.97)
-            assertEquals("scale=$scale", "B", SimilarCore.classify(score, near = false))
+        val base = featureOf(load("scene1.png"))
+        for (name in listOf("scene1_half.png", "scene1_quarter.png")) {
+            val score = VisualCore.score(base, featureOf(load(name)))
+            assertTrue("$name score=$score", score >= 0.97)
+            assertEquals(name, "B", SimilarCore.classify(score, near = false))
         }
     }
 
     @Test fun differentScenesAreNotMatched() {
-        val base = featureOf(scene(1))
-        for (seed in 2L..8L) {
-            val score = VisualCore.score(base, featureOf(scene(seed)))
-            assertTrue("seed=$seed score=$score", score < 0.90)
-            assertNull("seed=$seed", SimilarCore.classify(score, near = false))
+        val base = featureOf(load("scene1.png"))
+        for (name in listOf("scene2.png", "scene3.png")) {
+            val score = VisualCore.score(base, featureOf(load(name)))
+            assertTrue("$name score=$score", score < 0.90)
+            assertNull(name, SimilarCore.classify(score, near = false))
         }
     }
 
     // Documented limit: the current algorithm is not rotation-invariant; a quarter turn changes the
     // aspect ratio and is rejected by the ratio gate, so it is neither B nor C.
     @Test fun quarterTurnRotationIsNotMatched() {
-        val orig = scene(1)
-        val rotated = BufferedImage(orig.height, orig.width, BufferedImage.TYPE_INT_RGB)
-        for (y in 0 until orig.height) {
-            for (x in 0 until orig.width) {
-                rotated.setRGB(orig.height - 1 - y, x, orig.getRGB(x, y))
-            }
-        }
-        val score = VisualCore.score(featureOf(orig), featureOf(rotated))
+        val score = VisualCore.score(featureOf(load("scene1.png")), featureOf(load("scene1_rot90.png")))
         assertEquals(0.0, score, 0.0)
         assertNull(SimilarCore.classify(score, near = true))
     }
 
-    // Documented limit: small border crops stay below the exact-variant threshold (0.97); larger crops
-    // fall below the similar-photo threshold as well.
+    // Documented limit: a 5% border crop stays below the exact-variant threshold (0.97);
+    // a 20% crop falls below the similar-photo threshold as well.
     @Test fun croppedCopiesStayBelowVariantThreshold() {
-        val orig = scene(1)
-        val base = featureOf(orig)
-        val crop5 = orig.getSubimage(12, 9, 256 - 24, 192 - 18)
-        val score5 = VisualCore.score(base, featureOf(crop5))
-        assertTrue("5% border crop score=$score5", score5 < 0.97)
-        val crop20 = orig.getSubimage(51, 38, 256 - 102, 192 - 76)
-        val score20 = VisualCore.score(base, featureOf(crop20))
-        assertTrue("20% border crop score=$score20", score20 < 0.90)
+        val base = featureOf(load("scene1.png"))
+        val score5 = VisualCore.score(base, featureOf(load("scene1_crop5.png")))
+        assertTrue("crop5 score=$score5", score5 >= 0.5 && score5 < 0.97)
+        val score20 = VisualCore.score(base, featureOf(load("scene1_crop20.png")))
+        assertTrue("crop20 score=$score20", score20 < 0.90)
         assertNull(SimilarCore.classify(score20, near = false))
     }
 
     // Documented limit: exposure/brightness edits are outside the current feature's tolerance.
     @Test fun exposureShiftIsNotMatchedByCurrentVersion() {
-        val orig = scene(1)
-        val brighter = BufferedImage(orig.width, orig.height, BufferedImage.TYPE_INT_RGB)
-        for (y in 0 until orig.height) {
-            for (x in 0 until orig.width) {
-                val rgb = orig.getRGB(x, y)
-                val r = (Math.min(255, ((rgb shr 16) and 255) * 115 / 100))
-                val g = (Math.min(255, ((rgb shr 8) and 255) * 115 / 100))
-                val b = (Math.min(255, (rgb and 255) * 115 / 100))
-                brighter.setRGB(x, y, (r shl 16) or (g shl 8) or b)
-            }
-        }
-        val score = VisualCore.score(featureOf(orig), featureOf(brighter))
-        assertTrue("brightness +15% score=$score", score < 0.97)
+        val score = VisualCore.score(featureOf(load("scene1.png")), featureOf(load("scene1_bright115.png")))
+        assertTrue("bright115 score=$score", score < 0.97)
         assertNull(SimilarCore.classify(score, near = false))
     }
 }
