@@ -154,3 +154,41 @@ JVM 단위 테스트 **180개 / 19개 클래스 — 180 PASS, 0 failures, 0 skip
 - (기존) PermissionPolicy 14, SessionPolicy 7, RevisionPolicy 6, ExactCore 9, VisualCore 6, SimilarCore 7, ReviewGroupKey 6, ImageFixture 7, CollectionChangePolicy 8, FailureMessage 4, DisplayFormat 12, SnapshotBackup 13, TrashPolicy 17, VideoCore 5, FileDupCore(DEV15 12), StorageStatsCore 6, QualityCore(DEV15 6), PhotoCategory 26.
 
 NOT_RUN / 미검증: S25 실기기 DEV16 설치(61.9MB APK)·4개 화면 `전체 선택/해제` 390dp 배치·`보존 유지 · 나머지 전체 선택` 후 보존 파일 미체크·2단계 경고 삭제·스크린샷 `180일+`/`365일+` 개수·동영상 압축 3종 프리셋 실제 변환 시간/발열/배터리/H.265 지원·H.264 폴백·`content://` 입력·회전 영상 처리·`Transformer.getProgress` 진행률·`압축 취소` 후 임시 파일 정리·`Movies/PhotoLabCompressed/` 저장 파일 갤러리 표시·전후 용량 비교/절감률 정확도·`원본 휴지통 이동` 후 30일 복구·압축본이 더 클 때 경고/버튼 비활성, S25 실기기 DEV15~11 기존 항목.
+
+## DEV17
+CI 실행: GitHub Actions `Photo Lab Android build` run 53084830542 (커밋 `7f76678`), `workflow_dispatch`, `conclusion: success` (https://github.com/jh9098/Photo-Lab/actions/runs/53084830542).
+- `gradle --no-daemon testDebugUnitTest assembleDebug lintDebug` 통과. lint **0 errors, 17 warnings**(InlinedApi 3 — `READ_MEDIA_IMAGES`/`READ_MEDIA_VISUAL_USER_SELECTED`/`READ_MEDIA_VIDEO` 기존 3건, GradleDependency 10 — `org.tensorflow:tensorflow-lite:2.16.1` 최신 2.17.0 안내 포함, OldTargetApi 1, ChromeOsAbiSupport 1, DataExtractionRules 1, MissingApplicationIcon 1) + Information 15(`AutoboxingStateCreation`).
+- `apksigner verify` 통과(APK Signature Scheme v2, CI는 기본 debug 키 — `Signer #1 certificate DN: C=US, O=Android, CN=Android Debug`), `APK_SHA256.txt` 생성, `PhotoLab-debug` artifact(`app-debug.apk` **70,107,126 bytes**, sha256 `f3c4453cab1072adc8b9c939ff7b795fa765a4f5eb4f8df11f95a70d6143123c`, `downloads/PhotoLab-build-53084830542/app/build/outputs/apk/debug/app-debug.apk`) 업로드. DEV16 61,872,028 bytes 대비 **+8,235,098 bytes(+13.3%)** — 얼굴 임베딩 모델 4,500,984 bytes(비압축 저장) + `lib/arm64-v8a/libtensorflowlite_jni.so` 3,401,672 bytes(비압축) + 코드·dex.
+- 빌드된 APK 확인(`aapt2 dump badging/permissions`, `.so`·에셋·dex 문자열 검사): versionCode `17`, versionName `0.1.0-dev17`, `native-code: 'arm64-v8a'`, `lib/arm64-v8a` 4개 `.so`(`libandroidx.graphics.path.so` 10,096 · `libface_detector_v2_jni.so` 8,520,960 · `libmlkitcommonpipeline.so` 10,989,136 · `libtensorflowlite_jni.so` 3,401,672). 권한은 `READ_EXTERNAL_STORAGE`(maxSdk 32), `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_VISUAL_USER_SELECTED`, `MANAGE_EXTERNAL_STORAGE` + `com.photolab.personal.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`뿐 — **`INTERNET` 0건, `ACCESS_NETWORK_STATE` 0건, `WRITE_EXTERNAL_STORAGE` 0건.** APK 안 `assets/face/intel0095_float32.tflite` 4,500,984 bytes, SHA-256 `0dd1addf3b165e61b1f1a1a957eeeaf1b9ce0c33472d48faa52b92a4fc9a83a0`(배포 릴리스와 동일). dex에 `createTrashRequest`·`org/tensorflow/lite/Interpreter`·`FaceClusterCore`·`FaceGrouper`·`FaceGroupScreen`·`FaceClusterCache`·`intel0095_float32.tflite`·`0.1.0-dev17` 포함, `createDeleteRequest` 0건(신규 삭제 API 없음).
+- 로컬 검증(임시 툴체인 JDK 17 + Android SDK 35 + Gradle 8.9): `testDebugUnitTest`(204 PASS)·`assembleDebug`·`lintDebug`(0 errors) 통과. 고정 서명 설정 빌드 확인: `PHOTOLAB_KEYSTORE_*` 환경변수 제공 시 로그 `PhotoLab signing: fixed key (alias=photolab, file=photolab-release.p12)`, `apksigner` 인증서 `CN=Photo Lab, OU=Personal, O=PhotoLab, C=KR` SHA-256 `7780b35757f4db0054bdf6d448e4e5d1e15df9eed1453aa0149974fd4d232590`(생성한 `photolab-release.p12`와 일치). 환경변수가 없으면 `PhotoLab signing: default debug key (...)`)로 폴백.
+- 고정 서명 키: `downloads/photolab-signing/photolab-release.p12`(PKCS12, alias `photolab`, RSA 2048, ~2054-05-19까지), `signing.properties`(0600), `photolab-release.p12.b64`, `setup-github-secrets.sh`, `keystore.sha256`(`cbdcec7b...af9b4`), 고정 키로 로컬 서명한 `PhotoLab-0.1.0-dev17-fixedsigned.apk`(70,158,333 bytes, sha256 `509a03cc1ad9974edad188b06d8cf8d91e27286bd1cc9cf70a0a66b52789d6b5`, versionCode 17, 권한 동일, `apksigner` 인증서 `CN=Photo Lab...`). 저장소에 키·비밀번호 파일 없음(`.gitignore`: `*.jks`, `*.keystore`, `*.p12`, `signing.properties`). GitHub App 토큰은 `GET /actions/secrets/public-key` 403, 워크플로 파일 push는 `without workflows permission`으로 거부 → `.github/workflows/android.yml` 미변경, `downloads/PhotoLab-workflow-android-dev17.proposed.yml`와 사용자 절차 문서 제출.
+
+JVM 단위 테스트 **204개 / 21개 클래스 — 204 PASS, 0 failures, 0 skipped** (CI HTML 리포트 기준): 기존 180개 + 신규 24개
+- **FaceClusterCoreTest 22 (신규 클래스)**:
+  - `l2NormalizeProducesUnitVectorAndKeepsDirection`: 3-4-5 벡터 → 단위 벡터(0.6, 0.8), 0벡터는 0 유지(NaN 없음).
+  - `cosineMatchesKnownAnglesAndIsSafeOnDegenerateInput`: 동일 1·직교 0·반대 -1·0.6/0.8=0.6, 빈 벡터·차원 불일치·0벡터 0, 비정규화 입력도 실제 코사인.
+  - `isUsableFaceRejectsTinyBackgroundFaces`: 1024px에서 60px 제외·62px 허용(6% 경계), 작은 썸네일 32px 절대 하한, 0/음수 방어.
+  - `thresholdPresetsKeepDocumentedDefault`: `DEFAULT 0.58`, `LOOSE < DEFAULT < STRICT`, `fromName` 폴백, 라벨 `넓게/기본/엄격`.
+  - `emptyInputYieldsNoClusters`: 빈 목록·얼굴 없는 사진 → 클러스터 0.
+  - `singleFaceStartsOneClusterWithUnitCentroid`: 1명 → id 1, 단위 centroid, 키 `p1#0`, faceIndex 0, 박스 면적 0.04.
+  - `similarFacesMergeDistantFacesSplitByThreshold`: 코사인 0.80 두 얼굴 → 0.58에서 1명 병합, 0.85에서 2명 분리.
+  - `differentPeopleAreSeparatedAtDefaultThreshold`: 직교 4명(각 ±noise 0.75) → 0.58에서 4클러스터, 교차 병합 0.
+  - `greedyCentroidKeepsGrowingWithEachMemberAndComparesToCentroid`: 3얼굴 1클러스터, centroid = 정규화 평균, 다중 얼굴 사진 faceIndex 보존(`p1#0`,`p1#1`,`p2#0`).
+  - `multiFacePhotoContributesToSeveralPeopleButCountsOnce`: 단체 사진 1장이 두 인물에 각각 포함, 클러스터별 photoCount는 중복 제거.
+  - `invalidVectorsAreSkipped`: 차원 불일치·0벡터는 건너뛰고 원래 faceIndex(2) 키 유지.
+  - `representativePrefersLargestFaceBox`: 대표 얼굴 = 가장 큰 박스.
+  - `displayNamesUsesSavedNameOrUnnamedOrdinal`: `이름 없음 1..3`, 이름 지정 시 미지정 번호만 다시 1,2.
+  - `labelClusterAssignsRenamesAndClearsEveryMember`: 이름 저장(공백 제거)·다른 인물 라벨 유지·빈 이름으로 해제.
+  - `nameForClusterUsesMajorityVote`: 2:1 다수결, 동률은 먼저 나온 이름.
+  - `namesFollowThePersonAfterReclusteringAndNewPhotos`: 새 사진 합류 시 이름 승계, 삭제(휴지통) 후에도 남은 사진이 이름 유지, 사진이 모두 사라지면 라벨 정리.
+  - `pruneLabelsAndWithoutPhotosDropStaleEntries`: 사라진 얼굴·인덱스 초과·없는 사진·공백 키 제거, `withoutPhotos`가 사진·라벨 동시 정리.
+  - `reusablePhotoRequiresMatchingRevision`: revision 일치만 캐시 재사용, 파일 변경·새 사진은 미사용, null 캐시.
+  - `int8QuantizationRoundTripsWithHighCosineSimilarity`: 256차원 int8 왕복 코사인 > 0.999, 재정규화 단위 노름.
+  - `cacheRoundTripPreservesPhotosFacesLabelsAndMetadata`: 형식/버전/저장시각, 사진 3장(얼굴 0·1·2개), revision, 박스 좌표, 임베딩 코사인 > 0.998, 한글·따옴표·백슬래시·줄바꿈 라벨 왕복.
+  - `decodeCacheRejectsForeignOrCorruptedData`: null/빈 문자열/비JSON/배열/다른 형식/버전 99/필드 누락/중복 ID/짧은 벡터(128바이트)/잘못된 base64/박스 3개/뒤에 붙은 문자 거절, 빈 사진 목록은 허용.
+  - `labelsSurviveCacheRoundTripAfterReclusterAndRename`: 클러스터→이름→캐시 왕복→재클러스터 후 `하은` 유지·미지정은 `이름 없음 1`, 엄격 임계값에서도 이름 유지.
+- **FaceModelAssetTest 2 (신규 클래스)**: 번들 에셋 `assets/face/intel0095_float32.tflite` 존재·크기 4,500,984·SHA-256 `0dd1addf...9a83a0`·`TFL3` 매직 확인 / `MODEL_LICENSE.md`에 같은 해시·`Apache License 2.0`·`face-reidentification-retail-0095` 기록 확인.
+- (기존) PermissionPolicy 14, SessionPolicy 7, RevisionPolicy 6, ExactCore 9, VisualCore 6, SimilarCore 7, ReviewGroupKey 6, ImageFixture 7, CollectionChangePolicy 8, FailureMessage 4, DisplayFormat 12, SnapshotBackup 13, TrashPolicy 17, VideoCore 5, FileDupCore 13, StorageStatsCore 6, QualityCore 7, PhotoCategory 26, VideoCompressCore 7.
+- 모델·임계값 외부 실측(개발 환경, JVM 테스트 아님): Wikimedia Commons 인물 사진 21장(4명) → YuNet 얼굴 검출 + 앱과 같은 눈 정렬(ArcFace 112→128) + intel0095 임베딩. 같은 사람 45쌍 코사인 최소 0.329·중앙값 0.767·최대 0.985(0.6 이상 39/45), 다른 사람 165쌍 최대 0.209·평균 0.031. 임계값 0.58에서 Greedy Centroid 5클러스터(정답 4명)·순도 1.000(오병합 0), 0.45→5클러스터, 0.68→같은 사람 병합률 82%. → 기본 0.58 근거.
+
+NOT_RUN / 미검증: S25 실기기 DEV17 설치(70.1MB APK)·`인물 묶기` 첫 스캔 시간/발열/배터리(수천 장에서 ML Kit 정확 모드+얼굴당 TFLite 추론)·실제 가족 사진에서 묶기 정확도(성장·측면·마스크·선글라스 오병합/분리)·원형 아바타 crop 품질·`이름 없음 N` 번호·이름 수정 즉시 반영·임계값 `넓게/기본/엄격` 재묶기·3열 그리드/라이트박스/전체 선택/휴지통 이동 후 30일 복구·재스캔 시 revision 캐시 재사용·취소 후 부분 결과 저장, S25 실기기 DEV16~11 기존 항목, CI 고정 서명(Secrets 등록·워크플로 교체 후 `CN=Photo Lab` 서명 APK 덮어설치).
