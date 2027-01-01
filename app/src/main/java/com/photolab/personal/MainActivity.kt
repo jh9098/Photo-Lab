@@ -46,6 +46,9 @@ import com.photolab.personal.data.ExactResult
 import com.photolab.personal.data.FileDupCore
 import com.photolab.personal.data.FileDupGroup
 import com.photolab.personal.data.FileDupScanner
+import com.photolab.personal.data.FileDupScope
+import com.photolab.personal.data.FileScanProgress
+import com.photolab.personal.data.FileScanResult
 import com.photolab.personal.data.IndexProgress
 import com.photolab.personal.data.MetaLookup
 import com.photolab.personal.data.PhotoCategory
@@ -122,7 +125,7 @@ class MainActivity : ComponentActivity() {
     // ---- DEV13 tool state ----
     private var tool by mutableStateOf<ToolScreen?>(null)
 
-    // 1) Regular-file duplicates (SAF folder)
+    // 1) Regular-file duplicates (DEV15: all-files access Download / internal storage + SAF folder option)
     private var fileScanning by mutableStateOf(false)
     private var fileScanned by mutableStateOf(0)
     private var fileHashDone by mutableStateOf(0)
@@ -134,6 +137,8 @@ class MainActivity : ComponentActivity() {
     private var fileNotice by mutableStateOf<String?>(null)
     private var fileNoticeTone by mutableStateOf(BannerTone.INFO)
     private var fileJob: Job? = null
+    private var fileAllAccess by mutableStateOf(false)
+    private var fileScope by mutableStateOf(FileDupScope.DOWNLOAD)
 
     // 2) Storage report (monthly chart + TOP 50)
     private var storageItems by mutableStateOf<List<StorageItem>>(emptyList())
@@ -405,6 +410,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        // DEV15: come back from the all-files access settings screen → refresh the grant state immediately.
+        val grantedAllFiles = FileDupScanner(applicationContext).hasAllFilesAccess()
+        if (fileAllAccess != grantedAllFiles) fileAllAccess = grantedAllFiles
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -470,6 +478,8 @@ class MainActivity : ComponentActivity() {
                             if (currentTool != null) {
                                 when (currentTool) {
                                     ToolScreen.FILE_DUP -> FileDupScreen(
+                                        hasAllAccess = fileAllAccess,
+                                        scope = fileScope,
                                         scanning = fileScanning,
                                         scannedFiles = fileScanned,
                                         hashDone = fileHashDone,
@@ -481,7 +491,12 @@ class MainActivity : ComponentActivity() {
                                         notice = fileNotice,
                                         noticeTone = fileNoticeTone,
                                         onBack = { if (!fileScanning) tool = null },
+                                        onOpenAllFilesAccess = {
+                                            FileDupScanner(applicationContext).openAllFilesAccessSettings()
+                                        },
                                         onPickFolder = { openTree.launch(null) },
+                                        onSelectScope = { next -> if (!fileScanning) fileScope = next },
+                                        onStartScan = { startFileRootScan(fileScope) },
                                         onCancelScan = { fileJob?.cancel() },
                                         onSetKeep = { group, uri -> setFileKeep(group, uri) },
                                         onToggleCheck = { group, uri -> toggleFileCheck(group, uri) },
@@ -750,9 +765,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // 1) SAF regular-file duplicate search (no storage permission, read-only until confirmed deletion)
+    // 1) Regular-file duplicate search: DEV15 all-files access (Download / internal storage) or SAF folder.
+    // Read-only until the user confirms deletion through the two warning dialogs.
+
+    private fun startFileRootScan(scope: FileDupScope) {
+        if (fileScanning) return
+        val scanner = FileDupScanner(applicationContext)
+        if (!scanner.hasAllFilesAccess()) {
+            fileAllAccess = false
+            fileNoticeTone = BannerTone.WARNING
+            fileNotice = "모든 파일 접근 권한을 허용하면 Download·내장 메모리를 바로 검사할 수 있습니다"
+            return
+        }
+        fileScope = scope
+        runFileScan("파일") { onProgress -> scanner.scanScope(scope, { scanner.hasAllFilesAccess() }, onProgress) }
+    }
 
     private fun startFileScan(treeUri: Uri) {
+        val scanner = FileDupScanner(applicationContext)
+        fileScope = FileDupScope.SAF
+        runFileScan("폴더") { onProgress -> scanner.scan(treeUri, { true }, onProgress) }
+    }
+
+    private fun runFileScan(
+        what: String,
+        scan: suspend (onProgress: suspend (FileScanProgress) -> Unit) -> FileScanResult
+    ) {
         fileJob?.cancel()
         fileScanning = true
         fileScannedOnce = false
@@ -761,7 +799,7 @@ class MainActivity : ComponentActivity() {
         fileNotice = null; fileNoticeTone = BannerTone.INFO
         fileJob = lifecycleScope.launch {
             try {
-                val result = FileDupScanner(applicationContext).scan(treeUri) { p ->
+                val result = scan { p ->
                     withContext(Dispatchers.Main) {
                         fileScanned = p.files
                         if (p.hashTotal > 0) {
@@ -786,11 +824,15 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (e: CancellationException) {
                 fileNoticeTone = BannerTone.INFO
-                fileNotice = "폴더 탐색을 중단했습니다"
+                fileNotice = "${what} 탐색을 중단했습니다"
                 throw e
+            } catch (e: SecurityException) {
+                fileAllAccess = FileDupScanner(applicationContext).hasAllFilesAccess()
+                fileNoticeTone = BannerTone.WARNING
+                fileNotice = "모든 파일 접근 권한이 변경되어 탐색을 중단했습니다"
             } catch (e: Exception) {
                 fileNoticeTone = BannerTone.ERROR
-                fileNotice = "폴더를 읽을 수 없습니다: ${e.message ?: e.javaClass.simpleName}"
+                fileNotice = "${what}을 읽을 수 없습니다: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 fileScanning = false
             }
@@ -814,16 +856,16 @@ class MainActivity : ComponentActivity() {
     private fun deleteConfirmedFiles(uris: List<String>) {
         if (uris.isEmpty() || fileScanning) return
         val keepOf: (FileDupGroup) -> String = { FileDupCore.keepUri(it, fileKeep) }
-        val allowed = FileDupCore.checkedToDelete(fileGroups, keepOf, fileChecked).map { it.uri }.toSet()
-        val targets = uris.distinct().filter { it in allowed }
+        // Shared guard for file:// (all-files) and content:// (SAF): checked only, never the kept file.
+        val targets = FileDupCore.confirmedTargets(fileGroups, keepOf, fileChecked, uris)
         if (targets.isEmpty()) return
         lifecycleScope.launch {
             val scanner = FileDupScanner(applicationContext)
             val deleted = ArrayList<String>()
             var failed = 0
-            for (u in targets) {
-                val parsed = runCatching { Uri.parse(u) }.getOrNull()
-                if (parsed != null && scanner.delete(parsed)) deleted.add(u) else failed++
+            for (entry in targets) {
+                val parsed = runCatching { Uri.parse(entry.uri) }.getOrNull()
+                if (parsed != null && scanner.delete(parsed)) deleted.add(entry.uri) else failed++
             }
             if (deleted.isNotEmpty()) {
                 fileGroups = FileDupCore.applyDeleted(fileGroups, deleted)

@@ -161,4 +161,141 @@ class FileDupCoreTest {
         assertEquals("", file("u/5", "trailing.").extension)
         assertEquals("", file("u/6", "photo.longextension").extension)
     }
+
+    // ---- DEV15: all-files access scope, system-folder exclusion, file:// deletion guard, category chips ----
+
+    @Test fun excludesSystemFoldersAndHiddenCaches() {
+        // Protected system folders (case-insensitive) and hidden folders are never walked.
+        assertTrue(FileDupCore.isExcludedDirName("Android"))
+        assertTrue(FileDupCore.isExcludedDirName("android"))
+        assertTrue(FileDupCore.isExcludedDirName("ANDROID"))
+        assertTrue(FileDupCore.isExcludedDirName(".thumbnails"))
+        assertTrue(FileDupCore.isExcludedDirName(".Trash"))
+        assertTrue(FileDupCore.isExcludedDirName(".cache"))
+        assertTrue(FileDupCore.isExcludedDirName("LOST.DIR"))
+        assertFalse(FileDupCore.isExcludedDirName("Download"))
+        assertFalse(FileDupCore.isExcludedDirName("Documents"))
+        assertFalse(FileDupCore.isExcludedDirName("Pictures"))
+        assertFalse(FileDupCore.isExcludedDirName("DCIM"))
+
+        // Any protected segment in a relative path excludes it (Android/data, Android/obb, .thumbnails, .Trash).
+        assertTrue(FileDupCore.isExcludedPath("Android/"))
+        assertTrue(FileDupCore.isExcludedPath("Android/data/"))
+        assertTrue(FileDupCore.isExcludedPath("Android/data/com.app/files/a.bin"))
+        assertTrue(FileDupCore.isExcludedPath("Android/obb/"))
+        assertTrue(FileDupCore.isExcludedPath(".thumbnails/"))
+        assertTrue(FileDupCore.isExcludedPath("DCIM/.thumbnails/1.jpg"))
+        assertTrue(FileDupCore.isExcludedPath(".Trash/old.pdf"))
+        assertFalse(FileDupCore.isExcludedPath("Download/sub/"))
+        assertFalse(FileDupCore.isExcludedPath("DCIM/Camera/"))
+        assertFalse(FileDupCore.isExcludedPath("Documents/android-notes/"))
+        assertFalse(FileDupCore.isExcludedPath(""))
+    }
+
+    @Test fun scopeFilterAcceptsOnlyDownloadOrWholeInternalStorage() {
+        val storage = "/storage/emulated/0"
+        val download = "/storage/emulated/0/Download"
+
+        // Download scope: only files below Download/ (not Documents, not a look-alike sibling).
+        assertTrue(FileDupCore.isInScope(FileDupScope.DOWNLOAD, "/storage/emulated/0/Download/a.pdf", storage, download))
+        assertTrue(FileDupCore.isInScope(FileDupScope.DOWNLOAD, "/storage/emulated/0/Download/sub/deep/a.pdf", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.DOWNLOAD, "/storage/emulated/0/Documents/a.pdf", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.DOWNLOAD, "/storage/emulated/0/Downloads/a.pdf", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.DOWNLOAD, "/storage/emulated/0/Download", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.DOWNLOAD, "/storage/emulated/0/Download/.thumbnails/a.jpg", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.DOWNLOAD, "/storage/emulated/0/Download/Android/data/a.bin", storage, download))
+
+        // Internal storage scope: everything under the root except system folders.
+        assertTrue(FileDupCore.isInScope(FileDupScope.INTERNAL, "/storage/emulated/0/DCIM/Camera/a.jpg", storage, download))
+        assertTrue(FileDupCore.isInScope(FileDupScope.INTERNAL, "/storage/emulated/0/Documents/report.pdf", storage, download))
+        assertTrue(FileDupCore.isInScope(FileDupScope.INTERNAL, "/storage/emulated/0/Download/a.pdf", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.INTERNAL, "/storage/emulated/0/Android/data/a.bin", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.INTERNAL, "/storage/emulated/0/Android/obb/a.obb", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.INTERNAL, "/storage/emulated/0/DCIM/.thumbnails/1.jpg", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.INTERNAL, "/storage/emulated/0/.Trash/old.pdf", storage, download))
+        // SD card / other volume is outside the internal storage root.
+        assertFalse(FileDupCore.isInScope(FileDupScope.INTERNAL, "/storage/ABCD-1234/a.pdf", storage, download))
+        // Trailing slash on the root is normalized.
+        assertTrue(FileDupCore.isInScope(FileDupScope.INTERNAL, "/storage/emulated/0/Documents/a.pdf", "$storage/", "$download/"))
+
+        // SAF scope: paths are already relative to the picked tree; only the system-folder rule applies.
+        assertTrue(FileDupCore.isInScope(FileDupScope.SAF, "sub/a.pdf", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.SAF, "Android/data/a.bin", storage, download))
+        assertFalse(FileDupCore.isInScope(FileDupScope.SAF, "", storage, download))
+    }
+
+    @Test fun fileUriPathAndConfirmedTargetsNeverIncludeKeptOrUnchecked() {
+        // file:// (all-files scan) paths are decoded; content:// (SAF) returns null.
+        assertEquals("/storage/emulated/0/Download/a b.pdf", FileDupCore.filePathOf("file:///storage/emulated/0/Download/a%20b.pdf"))
+        assertEquals("/storage/emulated/0/Download/x.zip", FileDupCore.filePathOf("file:///storage/emulated/0/Download/x.zip"))
+        assertEquals(null, FileDupCore.filePathOf("content://com.android.externalstorage.documents/tree/primary%3ADownload/document/primary%3ADownload%2Fa.pdf"))
+        assertTrue(FileDupCore.isFileUri("file:///storage/emulated/0/Download/x"))
+        assertFalse(FileDupCore.isFileUri("content://media/external/images/media/1"))
+
+        val a = file("file:///storage/emulated/0/Download/a.pdf", "a.pdf", "", bytes = 1000)
+        val b = file("file:///storage/emulated/0/Download/a (1).pdf", "a (1).pdf", "", bytes = 1000)
+        val c = file("file:///storage/emulated/0/Download/sub/a (2).pdf", "a (2).pdf", "sub/", bytes = 1000)
+        val d = file("content://tree/doc/d", "a copy.pdf", "", bytes = 1000)
+        val groups = FileDupCore.groups(listOf(a to "h", b to "h", c to "h", d to "h"))
+        val group = groups.single()
+        assertEquals("file:///storage/emulated/0/Download/a.pdf", group.keep.uri)
+        val keepOf: (FileDupGroup) -> String = { FileDupCore.keepUri(it, emptyMap()) }
+
+        // Requested list includes the kept file, an unchecked file and a non-member → only checked non-kept remain.
+        val requested = listOf(a.uri, b.uri, d.uri, "file:///storage/emulated/0/Download/gone.pdf")
+        val checked = setOf(b.uri, c.uri, a.uri)
+        val targets = FileDupCore.confirmedTargets(groups, keepOf, checked, requested)
+        assertEquals(listOf(b.uri), targets.map { it.uri })
+        // Duplicates in the request are collapsed.
+        assertEquals(listOf(c.uri), FileDupCore.confirmedTargets(groups, keepOf, checked, listOf(c.uri, c.uri)).map { it.uri })
+        // Default (nothing checked) → nothing deletable even if requested.
+        assertTrue(FileDupCore.confirmedTargets(groups, keepOf, emptySet(), listOf(a.uri, b.uri, c.uri, d.uri)).isEmpty())
+        // When the user switches keep to b, a becomes deletable only when checked.
+        val keepB: (FileDupGroup) -> String = { FileDupCore.keepUri(it, mapOf(group.key to b.uri)) }
+        assertEquals(listOf(a.uri), FileDupCore.confirmedTargets(groups, keepB, setOf(a.uri, b.uri), listOf(a.uri, b.uri)).map { it.uri })
+    }
+
+    @Test fun extensionCategoriesAndGroupFilter() {
+        assertEquals(DupFileCategory.DOCUMENT, FileDupCore.categoryOf(file("u/1", "report.pdf")))
+        assertEquals(DupFileCategory.DOCUMENT, FileDupCore.categoryOf(file("u/2", "notes.TXT")))
+        assertEquals(DupFileCategory.DOCUMENT, FileDupCore.categoryOf(file("u/3", "form.hwp")))
+        assertEquals(DupFileCategory.IMAGE, FileDupCore.categoryOf(file("u/4", "photo.JPG")))
+        assertEquals(DupFileCategory.IMAGE, FileDupCore.categoryOf(file("u/5", "pic.heic")))
+        assertEquals(DupFileCategory.VIDEO, FileDupCore.categoryOf(file("u/6", "clip.mp4")))
+        assertEquals(DupFileCategory.VIDEO, FileDupCore.categoryOf(file("u/7", "movie.MKV")))
+        assertEquals(DupFileCategory.ARCHIVE, FileDupCore.categoryOf(file("u/8", "bundle.zip")))
+        assertEquals(DupFileCategory.ARCHIVE, FileDupCore.categoryOf(file("u/9", "app.apk")))
+        assertEquals(DupFileCategory.OTHER, FileDupCore.categoryOf(file("u/10", "data.bin")))
+        assertEquals(DupFileCategory.OTHER, FileDupCore.categoryOf(file("u/11", "README")))
+
+        val pdf1 = file("u/p1", "report.pdf", bytes = 100)
+        val pdf2 = file("u/p2", "report (1).pdf", bytes = 100)
+        val img1 = file("u/i1", "photo.jpg", bytes = 200)
+        val img2 = file("u/i2", "photo (1).jpg", bytes = 200)
+        val bin1 = file("u/b1", "data.bin", bytes = 300)
+        val bin2 = file("u/b2", "data (1).bin", bytes = 300)
+        val groups = FileDupCore.groups(listOf(pdf1 to "h1", pdf2 to "h1", img1 to "h2", img2 to "h2", bin1 to "h3", bin2 to "h3"))
+
+        assertEquals(3, FileDupCore.filterGroups(groups, DupFileCategory.ALL).size)
+        assertEquals(1, FileDupCore.filterGroups(groups, DupFileCategory.DOCUMENT).size)
+        assertEquals(setOf(pdf1.uri, pdf2.uri), FileDupCore.filterGroups(groups, DupFileCategory.DOCUMENT).single().members.map { it.uri }.toSet())
+        assertEquals(1, FileDupCore.filterGroups(groups, DupFileCategory.IMAGE).size)
+        assertTrue(FileDupCore.filterGroups(groups, DupFileCategory.VIDEO).isEmpty())
+        assertTrue(FileDupCore.filterGroups(groups, DupFileCategory.ARCHIVE).isEmpty())
+        assertEquals(1, FileDupCore.filterGroups(groups, DupFileCategory.OTHER).size)
+
+        val counts = FileDupCore.groupCategoryCounts(groups)
+        assertEquals(3, counts[DupFileCategory.ALL])
+        assertEquals(1, counts[DupFileCategory.DOCUMENT])
+        assertEquals(1, counts[DupFileCategory.IMAGE])
+        assertEquals(0, counts[DupFileCategory.VIDEO])
+        assertEquals(1, counts[DupFileCategory.OTHER])
+        // A group whose keep is one category but another member has the same bytes still matches by any member.
+        val mixedA = file("u/m1", "archive.zip", bytes = 500)
+        val mixedB = file("u/m2", "archive (1).txt", bytes = 500)
+        val mixed = FileDupCore.groups(listOf(mixedA to "h4", mixedB to "h4")).single()
+        assertEquals(1, FileDupCore.filterGroups(listOf(mixed), DupFileCategory.DOCUMENT).size)
+        assertEquals(1, FileDupCore.filterGroups(listOf(mixed), DupFileCategory.ARCHIVE).size)
+        assertTrue(FileDupCore.filterGroups(emptyList(), DupFileCategory.ALL).isEmpty())
+    }
 }

@@ -145,7 +145,7 @@ private fun QuickToolsCard(
     onOpenQuality: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    SectionCard(title = "정리 도구", trailing = { Pill("DEV14", scheme.primaryContainer, scheme.onPrimaryContainer) }) {
+    SectionCard(title = "정리 도구", trailing = { Pill("DEV15", scheme.primaryContainer, scheme.onPrimaryContainer) }) {
         ToolEntry(
             title = "AI 사진 분류",
             subtitle = "온디바이스 · 인물 / 아이 후보 / 풍경 / 음식 / 문서 / 물건",
@@ -165,7 +165,7 @@ private fun QuickToolsCard(
         )
         ToolEntry(
             title = "파일 정리 (중복 파일)",
-            subtitle = "폴더를 골라 중복 일반 파일 찾기 · 저장소 권한 불필요",
+            subtitle = "Download·내장 메모리 전체 중복 파일 한 번에 검사",
             onClick = onOpenFileDup
         )
     }

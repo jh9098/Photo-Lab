@@ -2,7 +2,10 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "com.photolab.personal"
  compileSdk = 35
- defaultConfig { applicationId = "com.photolab.personal"; minSdk = 29; targetSdk = 35; versionCode = 14; versionName = "0.1.0-dev14" }
+ defaultConfig { applicationId = "com.photolab.personal"; minSdk = 29; targetSdk = 35; versionCode = 15; versionName = "0.1.0-dev15"
+  // DEV15: S25 (arm64-v8a) only — drop x86/x86_64/armeabi-v7a native libraries to shrink the debug APK.
+  ndk { abiFilters += listOf("arm64-v8a") }
+ }
  buildFeatures { compose = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
