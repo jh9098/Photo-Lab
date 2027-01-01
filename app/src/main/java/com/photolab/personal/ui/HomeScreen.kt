@@ -72,7 +72,8 @@ fun HomeScreen(
     onOpenFileDup: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenQuality: () -> Unit,
-    onOpenVideoCompress: () -> Unit
+    onOpenVideoCompress: () -> Unit,
+    onOpenFaceGroup: () -> Unit
 ) {
     val scroll = rememberScrollState()
     Column(
@@ -111,6 +112,7 @@ fun HomeScreen(
         )
         QuickToolsCard(
             onOpenCategory = onOpenCategory,
+            onOpenFaceGroup = onOpenFaceGroup,
             onOpenFileDup = onOpenFileDup,
             onOpenStorage = onOpenStorage,
             onOpenQuality = onOpenQuality,
@@ -142,24 +144,29 @@ fun HomeScreen(
 @Composable
 private fun QuickToolsCard(
     onOpenCategory: () -> Unit,
+    onOpenFaceGroup: () -> Unit,
     onOpenFileDup: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenQuality: () -> Unit,
     onOpenVideoCompress: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    SectionCard(title = "정리 도구", trailing = { Pill("DEV16", scheme.primaryContainer, scheme.onPrimaryContainer) }) {
+    SectionCard(title = "정리 도구", trailing = { Pill("DEV17", scheme.primaryContainer, scheme.onPrimaryContainer) }) {
+        ToolEntry(
+            title = "인물 묶기",
+            subtitle = "온디바이스 얼굴 인식으로 같은 사람끼리 모아 이름 붙이기",
+            badge = "NEW",
+            highlight = true,
+            onClick = onOpenFaceGroup
+        )
         ToolEntry(
             title = "AI 사진 분류",
             subtitle = "온디바이스 · 인물 / 아이 후보 / 풍경 / 음식 / 문서 / 물건",
-            badge = "NEW",
-            highlight = true,
             onClick = onOpenCategory
         )
         ToolEntry(
             title = "동영상 압축",
             subtitle = "대용량 동영상을 H.265로 압축해 새 파일로 보관",
-            badge = "NEW",
             onClick = onOpenVideoCompress
         )
         ToolEntry(

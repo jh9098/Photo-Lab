@@ -47,6 +47,13 @@ import com.photolab.personal.data.DisplayFormat
 import com.photolab.personal.data.DupFileCategory
 import com.photolab.personal.data.ExactAnalyzer
 import com.photolab.personal.data.ExactResult
+import com.photolab.personal.data.FaceCacheData
+import com.photolab.personal.data.FaceCluster
+import com.photolab.personal.data.FaceClusterCache
+import com.photolab.personal.data.FaceClusterCore
+import com.photolab.personal.data.FaceGrouper
+import com.photolab.personal.data.FacePhotoFaces
+import com.photolab.personal.data.FaceThreshold
 import com.photolab.personal.data.FileDupCore
 import com.photolab.personal.data.FileDupGroup
 import com.photolab.personal.data.FileDupScanner
@@ -81,6 +88,7 @@ import com.photolab.personal.data.toDisplayMeta
 import com.photolab.personal.ui.BannerTone
 import com.photolab.personal.ui.BrandHeader
 import com.photolab.personal.ui.CategoryScreen
+import com.photolab.personal.ui.FaceGroupScreen
 import com.photolab.personal.ui.FileDupScreen
 import com.photolab.personal.ui.HomeScreen
 import com.photolab.personal.ui.PhotoLabTheme
@@ -100,7 +108,7 @@ import java.io.ByteArrayOutputStream
 enum class ScanStage { IDLE, INDEXING, HASHING, PREPARING_VISUAL, VISUAL, VIDEO, DONE, CANCELLED, FAILED }
 
 // Tool screens opened from the home tab (full-screen subscreens above the 3-tab layout).
-enum class ToolScreen { FILE_DUP, STORAGE, QUALITY, CATEGORY, VIDEO_COMPRESS }
+enum class ToolScreen { FILE_DUP, STORAGE, QUALITY, CATEGORY, VIDEO_COMPRESS, FACE_GROUP }
 
 class MainActivity : ComponentActivity() {
     private var scope by mutableStateOf(PhotoScope.DENIED)
@@ -189,6 +197,20 @@ class MainActivity : ComponentActivity() {
     private var vcError by mutableStateOf<String?>(null)
     private var vcOriginalTrashed by mutableStateOf(false)
     private var vcJob: Job? = null
+
+    // 6) DEV17 on-device face grouping (ML Kit face detection + bundled TFLite Intel 0095 embedding)
+    private var faceRunning by mutableStateOf(false)
+    private var faceDone by mutableStateOf(0)
+    private var faceTotal by mutableStateOf(0)
+    private var faceCount by mutableStateOf(0)
+    private var facePhotos by mutableStateOf<List<FacePhotoFaces>>(emptyList())
+    private var faceGroups by mutableStateOf<List<FaceCluster>>(emptyList())
+    private var faceLabels by mutableStateOf<Map<String, String>>(emptyMap())
+    private var faceThreshold by mutableStateOf(FaceThreshold.DEFAULT)
+    private var faceAnalyzed by mutableStateOf(false)
+    private var faceSelected by mutableStateOf<Set<String>>(emptySet())
+    private var faceNotice by mutableStateOf<String?>(null)
+    private var faceJob: Job? = null
 
     // Shared OS trash queue for the storage report / B-cut screens (MediaStore.createTrashRequest)
     private var toolPendingTrash: List<String>? = null
@@ -375,6 +397,16 @@ class MainActivity : ComponentActivity() {
             qualityRunning = false
             categoryJob?.cancel()
             categoryRunning = false
+            faceJob?.cancel()
+            faceRunning = false
+            faceAnalyzed = false
+            facePhotos = emptyList()
+            faceGroups = emptyList()
+            faceSelected = emptySet()
+            faceLabels = emptyMap()
+            faceCount = 0
+            faceDone = 0
+            faceTotal = 0
             progress = IndexProgress()
             exact = null
             visual = null
@@ -625,6 +657,31 @@ class MainActivity : ComponentActivity() {
                                         onCancel = { vcJob?.cancel() },
                                         onTrashOriginal = { vcItem?.let { requestToolTrash(ToolScreen.VIDEO_COMPRESS, listOf(it.key)) } }
                                     )
+                                    ToolScreen.FACE_GROUP -> FaceGroupScreen(
+                                        hasPhotoAccess = scope != PhotoScope.DENIED,
+                                        running = faceRunning,
+                                        done = faceDone,
+                                        total = faceTotal,
+                                        faceCount = faceCount,
+                                        groups = faceGroups,
+                                        labels = faceLabels,
+                                        threshold = faceThreshold,
+                                        analyzed = faceAnalyzed,
+                                        selected = faceSelected,
+                                        notice = faceNotice,
+                                        trashMessage = if (toolTrashKind == ToolScreen.FACE_GROUP) toolTrashMessage else null,
+                                        trashTone = toolTrashTone,
+                                        onBack = { if (!faceRunning) tool = null },
+                                        onRequestPermission = { ask() },
+                                        onStart = { startFaceGrouping() },
+                                        onCancel = { faceJob?.cancel() },
+                                        onSelectThreshold = { option -> selectFaceThreshold(option) },
+                                        onRename = { cluster, name -> renameFaceCluster(cluster, name) },
+                                        onToggle = { id -> toggleFaceSelected(id) },
+                                        onSelectAll = { ids -> selectFaceAll(ids) },
+                                        onClearSelection = { faceSelected = emptySet() },
+                                        onTrash = { ids -> requestToolTrash(ToolScreen.FACE_GROUP, ids.map { "i:$it" }) }
+                                    )
                                 }
                             } else when (tab) {
                                 0 -> HomeScreen(
@@ -653,7 +710,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenStorage = { openTool(ToolScreen.STORAGE) },
                                     onOpenQuality = { openTool(ToolScreen.QUALITY) },
                                     onOpenCategory = { openTool(ToolScreen.CATEGORY) },
-                                    onOpenVideoCompress = { openVideoCompressList() }
+                                    onOpenVideoCompress = { openVideoCompressList() },
+                                    onOpenFaceGroup = { openFaceGroup() }
                                 )
                                 1 -> ResultsScreen(
                                     scope = scope,
@@ -838,6 +896,10 @@ class MainActivity : ComponentActivity() {
             ToolScreen.VIDEO_COMPRESS -> {
                 storageNotice = null
                 loadStorage(force = false)
+            }
+            ToolScreen.FACE_GROUP -> {
+                faceNotice = null
+                loadFaceCache()
             }
         }
     }
@@ -1273,6 +1335,135 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---- DEV17 on-device face grouping (ML Kit face detection + bundled TFLite embedding) ----
+
+    private fun openFaceGroup() {
+        faceNotice = null
+        faceSelected = emptySet()
+        openTool(ToolScreen.FACE_GROUP)
+    }
+
+    // Shows the last cached clusters instantly when the cache exists (no re-scan needed).
+    private fun loadFaceCache() {
+        if (faceRunning || faceAnalyzed || facePhotos.isNotEmpty()) return
+        if (scope != PhotoScope.FULL) return
+        lifecycleScope.launch {
+            val cached = withContext(Dispatchers.IO) { runCatching { FaceClusterCache.load(applicationContext) }.getOrNull() }
+            if (!faceRunning && !faceAnalyzed && facePhotos.isEmpty() && cached != null && cached.photos.isNotEmpty()) {
+                facePhotos = cached.photos
+                faceLabels = cached.labels
+                faceCount = cached.photos.sumOf { it.faces.size }
+                faceGroups = FaceClusterCore.cluster(cached.photos, faceThreshold.value)
+                faceAnalyzed = true
+            }
+        }
+    }
+
+    private fun startFaceGrouping() {
+        if (faceRunning) return
+        if (scope == PhotoScope.DENIED) {
+            faceNotice = "사진 접근 권한을 허용하면 얼굴 묶기를 시작할 수 있습니다"
+            return
+        }
+        val initial = scope
+        faceRunning = true; faceDone = 0; faceTotal = 0; faceCount = 0
+        facePhotos = emptyList(); faceGroups = emptyList(); faceSelected = emptySet()
+        faceNotice = null; faceAnalyzed = false
+        faceJob = lifecycleScope.launch {
+            // Collected on the IO thread so a cancelling run still knows what was embedded so far.
+            val partial = java.util.Collections.synchronizedList(ArrayList<FacePhotoFaces>())
+            try {
+                val result = FaceGrouper(applicationContext).analyze(
+                    checkScope = { currentScope() == initial },
+                    threshold = faceThreshold.value,
+                    onProgress = { done, total, faces ->
+                        withContext(Dispatchers.Main) {
+                            faceDone = done
+                            faceTotal = total
+                            faceCount = faces
+                        }
+                    },
+                    onPhoto = { entry -> partial.add(entry) }
+                )
+                facePhotos = result.photos
+                faceLabels = result.labels
+                faceGroups = result.groups
+                faceCount = result.totalFaces
+                faceAnalyzed = true
+                faceSelected = emptySet()
+                if (result.photos.isEmpty()) {
+                    faceNotice = "스캔할 사진이 없습니다"
+                } else if (result.totalFaces == 0) {
+                    faceNotice = "사진에서 얼굴을 찾지 못했습니다"
+                }
+            } catch (e: CancellationException) {
+                val kept = synchronized(partial) { partial.toList() }
+                if (kept.isNotEmpty()) {
+                    val cachedLabels = withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { FaceClusterCache.load(applicationContext)?.labels }.getOrNull().orEmpty()
+                    }
+                    val labels = FaceClusterCore.pruneLabels(cachedLabels, kept)
+                    facePhotos = kept
+                    faceLabels = labels
+                    faceGroups = FaceClusterCore.cluster(kept, faceThreshold.value)
+                    faceCount = kept.sumOf { it.faces.size }
+                    faceAnalyzed = true
+                    faceNotice = "스캔을 중단했습니다 · ${DisplayFormat.countLabel(kept.size)}장까지 분석됨"
+                    if (initial == PhotoScope.FULL) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            runCatching { FaceGrouper.saveCache(applicationContext, kept, labels) }
+                        }
+                    }
+                } else {
+                    faceNotice = "스캔을 중단했습니다"
+                }
+                throw e
+            } catch (e: Exception) {
+                val kept = synchronized(partial) { partial.toList() }
+                if (kept.isNotEmpty()) {
+                    facePhotos = kept
+                    faceGroups = FaceClusterCore.cluster(kept, faceThreshold.value)
+                    faceCount = kept.sumOf { it.faces.size }
+                    faceAnalyzed = true
+                }
+                faceNotice = "얼굴 스캔 실패: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                faceRunning = false
+            }
+        }
+    }
+
+    private fun selectFaceThreshold(option: FaceThreshold) {
+        if (faceRunning || option == faceThreshold) return
+        faceThreshold = option
+        faceSelected = emptySet()
+        if (facePhotos.isNotEmpty()) faceGroups = FaceClusterCore.cluster(facePhotos, option.value)
+    }
+
+    private fun renameFaceCluster(cluster: FaceCluster, name: String) {
+        val updated = FaceClusterCore.labelCluster(cluster, name, faceLabels)
+        faceLabels = updated
+        val photos = facePhotos
+        if (scope == PhotoScope.FULL && photos.isNotEmpty()) {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { FaceGrouper.saveCache(applicationContext, photos, updated) }
+                }
+            }
+        }
+    }
+
+    private fun toggleFaceSelected(photoId: String) {
+        if (faceGroups.none { photoId in it.photoIds }) return
+        faceSelected = if (photoId in faceSelected) faceSelected - photoId else faceSelected + photoId
+    }
+
+    private fun selectFaceAll(photoIds: List<String>) {
+        val valid = facePhotos.map { it.photoId }.toSet()
+        val add = photoIds.filter { it in valid }
+        if (add.isNotEmpty()) faceSelected = (faceSelected + add).toSet()
+    }
+
     // Shared OS trash flow for tool screens (keys are "i:volume:id" for photos, "v:volume:id" for videos)
 
     private fun toolKeyToUri(key: String): Uri? {
@@ -1366,6 +1557,24 @@ class MainActivity : ComponentActivity() {
                     vcOriginalTrashed = true
                     storageItems = storageItems.filter { it.key !in removed }
                     storageSelected = storageSelected - removed
+                }
+            }
+            ToolScreen.FACE_GROUP -> {
+                val ids = keys.map { it.removePrefix("i:") }.toSet()
+                val remaining = facePhotos.filter { it.photoId !in ids }
+                facePhotos = remaining
+                faceLabels = FaceClusterCore.pruneLabels(faceLabels, remaining)
+                faceGroups = FaceClusterCore.cluster(remaining, faceThreshold.value)
+                faceCount = remaining.sumOf { it.faces.size }
+                faceSelected = faceSelected - ids
+                if (scope == PhotoScope.FULL) {
+                    val photosNow = remaining
+                    val labelsNow = faceLabels
+                    lifecycleScope.launch {
+                        withContext(Dispatchers.IO) {
+                            runCatching { FaceGrouper.saveCache(applicationContext, photosNow, labelsNow) }
+                        }
+                    }
                 }
             }
             else -> {}
@@ -1498,5 +1707,17 @@ class MainActivity : ComponentActivity() {
         queueState = null
         stepDone = 0
         stepTotal = 0
+        FaceClusterCache.clear(applicationContext)
+        faceJob?.cancel()
+        faceRunning = false
+        faceAnalyzed = false
+        facePhotos = emptyList()
+        faceGroups = emptyList()
+        faceLabels = emptyMap()
+        faceSelected = emptySet()
+        faceCount = 0
+        faceDone = 0
+        faceTotal = 0
+        faceNotice = null
     }
 }

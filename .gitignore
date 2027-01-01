@@ -1,0 +1,13 @@
+# Build output & local tooling
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+
+# DEV17: signing secrets must never be committed (public repository).
+*.jks
+*.keystore
+*.p12
+signing.properties
