@@ -75,6 +75,8 @@ fun FileDupScreen(
     onCancelScan: () -> Unit,
     onSetKeep: (FileDupGroup, String) -> Unit,
     onToggleCheck: (FileDupGroup, String) -> Unit,
+    onSelectAllNonKeep: (List<String>) -> Unit,
+    onClearSelection: () -> Unit,
     onDeleteConfirmed: (List<String>) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -85,6 +87,9 @@ fun FileDupScreen(
     val categoryCounts = remember(groups) { FileDupCore.groupCategoryCounts(groups) }
     val toDelete = FileDupCore.checkedToDelete(visibleGroups, keepOf, checked)
     val deleteBytes = toDelete.sumOf { it.bytes }
+    // DEV16: every duplicate in the current category filter EXCEPT each group's kept file.
+    val nonKeepUris = remember(groups, category, keepMap) { FileDupCore.selectAllNonKeep(groups, category, keepOf) }
+    val nonKeepBytes = remember(groups, nonKeepUris) { groups.flatMap { it.members }.filter { it.uri in nonKeepUris }.sumOf { it.bytes } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ToolHeader(
@@ -278,6 +283,42 @@ fun FileDupScreen(
                 } else {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // DEV16: select every non-kept duplicate in the current filter at once (kept files never checked).
+                            FilledTonalButton(
+                                onClick = { onSelectAllNonKeep(nonKeepUris.toList()) },
+                                enabled = nonKeepUris.isNotEmpty() && !scanning,
+                                modifier = Modifier.fillMaxWidth().height(46.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    text = "보존 유지 · 나머지 전체 선택 (${DisplayFormat.countLabel(nonKeepUris.size)}개 · ${DisplayFormat.formatBytes(nonKeepBytes)})",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "보존 파일은 절대 체크하지 않습니다",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = onClearSelection,
+                                    enabled = checked.isNotEmpty() && !scanning,
+                                    modifier = Modifier.height(38.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                ) {
+                                    Text("선택 해제", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                            }
                             Button(
                                 onClick = { if (toDelete.isNotEmpty()) confirmStep = 1 },
                                 enabled = toDelete.isNotEmpty() && !scanning,
@@ -306,12 +347,15 @@ fun FileDupScreen(
                         }
                     }
                     items(visibleGroups, key = { it.key }) { group ->
+                        val groupKeep = keepOf(group)
+                        val groupNonKeep = group.members.filter { it.uri != groupKeep }.map { it.uri }
                         FileDupGroupCard(
                             group = group,
-                            keepUri = keepOf(group),
+                            keepUri = groupKeep,
                             checked = checked,
                             onSetKeep = { uri -> onSetKeep(group, uri) },
-                            onToggleCheck = { uri -> onToggleCheck(group, uri) }
+                            onToggleCheck = { uri -> onToggleCheck(group, uri) },
+                            onSelectRest = { onSelectAllNonKeep(groupNonKeep) }
                         )
                     }
                 }
@@ -425,7 +469,8 @@ private fun FileDupGroupCard(
     keepUri: String,
     checked: Set<String>,
     onSetKeep: (String) -> Unit,
-    onToggleCheck: (String) -> Unit
+    onToggleCheck: (String) -> Unit,
+    onSelectRest: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val reclaim = group.members.filter { it.uri != keepUri }.sumOf { it.bytes }
@@ -450,6 +495,29 @@ private fun FileDupGroupCard(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "보존 ${group.members.firstOrNull { it.uri == keepUri }?.name ?: group.keep.name} 유지",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = onSelectRest,
+                    enabled = group.members.size > 1,
+                    modifier = Modifier.height(34.dp),
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                ) {
+                    Text("나머지 선택", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
             }
             group.members.forEach { member ->
                 val isKeep = member.uri == keepUri

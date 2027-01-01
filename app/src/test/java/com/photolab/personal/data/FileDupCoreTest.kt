@@ -298,4 +298,49 @@ class FileDupCoreTest {
         assertEquals(1, FileDupCore.filterGroups(listOf(mixed), DupFileCategory.ARCHIVE).size)
         assertTrue(FileDupCore.filterGroups(emptyList(), DupFileCategory.ALL).isEmpty())
     }
+
+    // ---- DEV16: 보존 유지 · 나머지 전체 선택 ----
+
+    @Test fun selectAllNonKeepNeverIncludesKeptFiles() {
+        val a1 = file("u/a1", "a.pdf", bytes = 1000)
+        val a2 = file("u/a2", "a (1).pdf", bytes = 1000)
+        val a3 = file("u/a3", "a (2).pdf", bytes = 1000)
+        val v1 = file("u/v1", "clip.mp4", bytes = 5000)
+        val v2 = file("u/v2", "clip (1).mp4", bytes = 5000)
+        val groups = FileDupCore.groups(
+            listOf(a1 to "hap", a2 to "hap", a3 to "hap", v1 to "hvp", v2 to "hvp")
+        )
+        assertEquals(2, groups.size)
+        val pdfGroup = groups.first { it.key == "1000:hap" }
+        val videoGroup = groups.first { it.key == "5000:hvp" }
+        assertEquals("u/a1", pdfGroup.keep.uri)
+        assertEquals("u/v1", videoGroup.keep.uri)
+
+        // Default recommended keeps: every other member is selected, the keeps are never in the set.
+        val all = FileDupCore.selectAllNonKeep(groups)
+        assertEquals(setOf("u/a2", "u/a3", "u/v2"), all)
+        assertFalse("u/a1" in all)
+        assertFalse("u/v1" in all)
+
+        // Category filter: only groups of that extension category are selected.
+        assertEquals(setOf("u/a2", "u/a3"), FileDupCore.selectAllNonKeep(groups, DupFileCategory.DOCUMENT))
+        assertEquals(setOf("u/v2"), FileDupCore.selectAllNonKeep(groups, DupFileCategory.VIDEO))
+        assertTrue(FileDupCore.selectAllNonKeep(groups, DupFileCategory.IMAGE).isEmpty())
+        assertTrue(FileDupCore.selectAllNonKeep(emptyList()).isEmpty())
+
+        // The user's own keep choice is respected: choosing a2 as keep selects a1 and a3 instead, never a2.
+        val keepOf: (FileDupGroup) -> String = { g -> if (g.key == "1000:hap") "u/a2" else g.keep.uri }
+        val custom = FileDupCore.selectAllNonKeep(groups, DupFileCategory.ALL, keepOf)
+        assertEquals(setOf("u/a1", "u/a3", "u/v2"), custom)
+        assertFalse("u/a2" in custom)
+        assertFalse("u/v1" in custom)
+
+        // End-to-end guard: feeding the whole selection into the delete rules never yields a kept file,
+        // and a stale keepless request (containing keeps) still resolves to the selected non-keeps only.
+        val toDelete = FileDupCore.checkedToDelete(groups, keepOf, custom)
+        assertEquals(setOf("u/a1", "u/a3", "u/v2"), toDelete.map { it.uri }.toSet())
+        val guarded = FileDupCore.confirmedTargets(groups, keepOf, custom, listOf("u/a1", "u/a2", "u/a3", "u/v1", "u/v2"))
+        assertEquals(setOf("u/a1", "u/a3", "u/v2"), guarded.map { it.uri }.toSet())
+        assertEquals(1000L + 1000L + 5000L, toDelete.sumOf { it.bytes })
+    }
 }

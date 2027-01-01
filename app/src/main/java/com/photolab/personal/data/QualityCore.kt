@@ -21,7 +21,10 @@ enum class QualityFilter(val label: String) {
     BLUR("흐림 의심"),
     DARK("어두움"),
     SCREENSHOT_30("스크린샷 30일+"),
-    SCREENSHOT_90("스크린샷 90일+")
+    SCREENSHOT_90("스크린샷 90일+"),
+    // DEV16: longer screenshot filters (same isOldScreenshot rule, 180 / 365 day boundaries).
+    SCREENSHOT_180D("스크린샷 180일+"),
+    SCREENSHOT_365D("스크린샷 365일+")
 }
 
 // Pure Kotlin "B-cut" heuristics on a small grayscale grid (64x64). These are NOT AI judgments:
@@ -32,6 +35,8 @@ object QualityCore {
     const val DARK_THRESHOLD = 40.0 // mean luma (0..255) below this = dark candidate
     const val SCREENSHOT_30_DAYS = 30
     const val SCREENSHOT_90_DAYS = 90
+    const val SCREENSHOT_180_DAYS = 180
+    const val SCREENSHOT_365_DAYS = 365
     const val DAY_MS = 24L * 60L * 60L * 1000L
     const val DISCLAIMER = "AI가 아닌 선명도·밝기 기준 후보입니다. 꼭 확인 후 선택하세요"
 
@@ -109,6 +114,8 @@ object QualityCore {
         QualityFilter.DARK -> item.dark
         QualityFilter.SCREENSHOT_30 -> isOldScreenshot(item, nowMs, SCREENSHOT_30_DAYS)
         QualityFilter.SCREENSHOT_90 -> isOldScreenshot(item, nowMs, SCREENSHOT_90_DAYS)
+        QualityFilter.SCREENSHOT_180D -> isOldScreenshot(item, nowMs, SCREENSHOT_180_DAYS)
+        QualityFilter.SCREENSHOT_365D -> isOldScreenshot(item, nowMs, SCREENSHOT_365_DAYS)
     }
 
     fun filter(items: List<QualityItem>, filter: QualityFilter, nowMs: Long): List<QualityItem> =

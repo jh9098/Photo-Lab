@@ -125,6 +125,42 @@ class QualityCoreTest {
         assertFalse(QualityCore.isOldScreenshot(shot30.copy(id = "e", modifiedAt = 0L), now, QualityCore.SCREENSHOT_30_DAYS))
     }
 
+    @Test fun screenshot180And365DayFiltersUseExactBoundaries() {
+        // The class-level `now` is only 200 days after the epoch, so long-age screenshots need a later clock.
+        val later = 600L * day
+        // Boundary: exactly 180 days counts as 180일+, 179 days does not.
+        val shot180 = qItem("s180", name = "Screenshot_180.png", path = "Pictures/Screenshots/", modifiedAt = later - 180L * day)
+        val shot179 = shot180.copy(id = "s179", modifiedAt = later - 179L * day)
+        val shot364 = shot180.copy(id = "s364", modifiedAt = later - 364L * day)
+        val shot365 = shot180.copy(id = "s365", modifiedAt = later - 365L * day)
+        val shot400 = shot180.copy(id = "s400", modifiedAt = later - 400L * day)
+        val camera400 = qItem("cam400", name = "IMG_400.jpg", path = "DCIM/Camera/", modifiedAt = later - 400L * day)
+
+        assertEquals(180L, QualityCore.ageDays(shot180.modifiedAt, later))
+        assertTrue(QualityCore.matches(shot180, QualityFilter.SCREENSHOT_180D, later))
+        assertFalse(QualityCore.matches(shot179, QualityFilter.SCREENSHOT_180D, later))
+        assertFalse(QualityCore.matches(shot180, QualityFilter.SCREENSHOT_365D, later))
+        assertTrue(QualityCore.matches(shot364, QualityFilter.SCREENSHOT_180D, later))
+        assertFalse(QualityCore.matches(shot364, QualityFilter.SCREENSHOT_365D, later))
+        assertTrue(QualityCore.matches(shot365, QualityFilter.SCREENSHOT_365D, later))
+        assertTrue(QualityCore.matches(shot400, QualityFilter.SCREENSHOT_365D, later))
+        assertFalse(QualityCore.matches(camera400, QualityFilter.SCREENSHOT_365D, later))
+        // Unknown dates never match the long screenshot filters either.
+        assertFalse(QualityCore.matches(shot400.copy(id = "nodate", modifiedAt = 0L), QualityFilter.SCREENSHOT_365D, later))
+
+        // Filter lists and the chip order/labels: 30 → 90 → 180 → 365.
+        val items = listOf(shot179, shot180, shot364, shot365, camera400)
+        assertEquals(listOf("s180", "s364", "s365"), QualityCore.filter(items, QualityFilter.SCREENSHOT_180D, later).map { it.id })
+        assertEquals(listOf("s365"), QualityCore.filter(items, QualityFilter.SCREENSHOT_365D, later).map { it.id })
+        assertEquals(listOf("s179", "s180", "s364", "s365"), QualityCore.filter(items, QualityFilter.SCREENSHOT_90, later).map { it.id })
+        assertEquals(
+            listOf("흐림 의심", "어두움", "스크린샷 30일+", "스크린샷 90일+", "스크린샷 180일+", "스크린샷 365일+"),
+            QualityFilter.values().map { it.label }
+        )
+        assertEquals(180, QualityCore.SCREENSHOT_180_DAYS)
+        assertEquals(365, QualityCore.SCREENSHOT_365_DAYS)
+    }
+
     @Test fun filterSelectsMatchingItemsAndCounts() {
         val items = listOf(
             qItem("blur", sharpness = 5.0, brightness = 120.0),
@@ -138,6 +174,9 @@ class QualityCoreTest {
         assertEquals(setOf("dark", "blurDark"), QualityCore.filter(items, QualityFilter.DARK, now).map { it.id }.toSet())
         assertEquals(setOf("shot30", "shot120"), QualityCore.filter(items, QualityFilter.SCREENSHOT_30, now).map { it.id }.toSet())
         assertEquals(setOf("shot120"), QualityCore.filter(items, QualityFilter.SCREENSHOT_90, now).map { it.id }.toSet())
+        // The new 180/365 day filters never pick the 40/120 day screenshots or the clean camera photo.
+        assertTrue(QualityCore.filter(items, QualityFilter.SCREENSHOT_180D, now).isEmpty())
+        assertTrue(QualityCore.filter(items, QualityFilter.SCREENSHOT_365D, now).isEmpty())
 
         // Item flags follow the same thresholds.
         val blur = items[0]

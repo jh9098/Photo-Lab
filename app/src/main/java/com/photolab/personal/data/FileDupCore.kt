@@ -184,6 +184,20 @@ object FileDupCore {
         checked: Set<String>
     ): List<FileEntry> = groups.flatMap { deleteCandidates(it, keepOf(it), checked) }
 
+    // DEV16: one-tap "보존 유지 · 나머지 전체 선택". Every member of the (optionally category-filtered)
+    // groups is returned EXCEPT the kept file of each group — the kept URI can never be in the result,
+    // whatever the caller passes or however the keep choice was made.
+    fun selectAllNonKeep(
+        groups: List<FileDupGroup>,
+        category: DupFileCategory = DupFileCategory.ALL,
+        keepOf: (FileDupGroup) -> String = { it.keep.uri }
+    ): Set<String> = filterGroups(groups, category)
+        .flatMap { g ->
+            val keep = keepOf(g)
+            g.members.filter { it.uri != keep }.map { it.uri }
+        }
+        .toSet()
+
     fun deleteBytes(
         groups: List<FileDupGroup>,
         keepOf: (FileDupGroup) -> String,

@@ -25,6 +25,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -57,7 +58,11 @@ fun StorageReportScreen(
     onBack: () -> Unit,
     onReload: () -> Unit,
     onToggle: (String) -> Unit,
-    onTrash: (List<String>) -> Unit
+    onSelectAll: (List<String>) -> Unit,
+    onClearSelection: () -> Unit,
+    onTrash: (List<String>) -> Unit,
+    onCompressVideo: (String) -> Unit,
+    onOpenVideoCompress: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val top = remember(items) { StorageStatsCore.buildTopLarge(items, StorageStatsCore.TOP_LIMIT) }
@@ -201,6 +206,40 @@ fun StorageReportScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
+                        // DEV16: one-tap select of the whole TOP list / clear every checked item.
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onSelectAll(top.map { it.key }) },
+                                enabled = top.isNotEmpty(),
+                                modifier = Modifier.weight(1f).height(42.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    text = "전체 선택 (${DisplayFormat.countLabel(top.size)})",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onClearSelection,
+                                enabled = selected.isNotEmpty(),
+                                modifier = Modifier.weight(1f).height(42.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                            ) {
+                                Text("선택 해제", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                        Text(
+                            text = "전체 선택은 대용량 TOP ${top.size}만 체크합니다 (기본 0개)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant
+                        )
                         Button(
                             onClick = { onTrash(selected.toList()) },
                             enabled = selected.isNotEmpty(),
@@ -226,6 +265,19 @@ fun StorageReportScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = scheme.onSurfaceVariant
                         )
+                        // DEV16: large videos can be compressed into a NEW file (original is only read here).
+                        FilledTonalButton(
+                            onClick = onOpenVideoCompress,
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("동영상 압축 · 대용량 동영상 절약 보관", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(
+                            text = "동영상은 H.265로 압축해 Movies/PhotoLabCompressed/에 새 파일로 저장합니다 · 원본은 덮어쓰지 않습니다",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant
+                        )
                     }
                 }
                 itemsIndexed(top, key = { _, item -> item.key }) { index, item ->
@@ -233,7 +285,8 @@ fun StorageReportScreen(
                         rank = index + 1,
                         item = item,
                         checked = item.key in selected,
-                        onToggle = { onToggle(item.key) }
+                        onToggle = { onToggle(item.key) },
+                        onCompress = if (item.isVideo) ({ onCompressVideo(item.key) }) else null
                     )
                 }
             }
@@ -246,7 +299,8 @@ private fun StorageRow(
     rank: Int,
     item: StorageItem,
     checked: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    onCompress: (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
     Card(
@@ -286,6 +340,22 @@ private fun StorageRow(
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (item.isVideo) Pill("동영상", scheme.secondaryContainer, scheme.onSecondaryContainer)
+                    if (onCompress != null) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = scheme.primaryContainer,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onCompress() }
+                        ) {
+                            Text(
+                                text = "압축",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onPrimaryContainer,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
                 Text(
                     text = "${DisplayFormat.formatBytes(item.bytes)} · ${DisplayFormat.formatDate(item.takenAt)}",

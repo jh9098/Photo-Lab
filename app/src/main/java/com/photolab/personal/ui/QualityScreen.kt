@@ -63,6 +63,8 @@ fun QualityScreen(
     onStart: () -> Unit,
     onCancel: () -> Unit,
     onToggle: (String) -> Unit,
+    onSelectAll: (List<String>) -> Unit,
+    onClearSelection: () -> Unit,
     onTrash: (List<String>) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -161,6 +163,40 @@ fun QualityScreen(
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // DEV16: select the whole current filter list (or clear every checked photo) in one tap.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSelectAll(filtered.map { it.key }) },
+                            enabled = filtered.isNotEmpty(),
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                text = "전체 선택 (${DisplayFormat.countLabel(filtered.size)})",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onClearSelection,
+                            enabled = selected.isNotEmpty(),
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                        ) {
+                            Text("선택 해제", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                    Text(
+                        text = "전체 선택은 지금 필터에 보이는 후보만 체크합니다 · 체크한 사진만 휴지통으로 이동합니다 (기본 0장)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant
+                    )
                     Button(
                         onClick = { onTrash(selected.toList()) },
                         enabled = selected.isNotEmpty(),

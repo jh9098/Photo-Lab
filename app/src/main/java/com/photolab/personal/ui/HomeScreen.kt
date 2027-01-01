@@ -71,7 +71,8 @@ fun HomeScreen(
     onOpenCategory: () -> Unit,
     onOpenFileDup: () -> Unit,
     onOpenStorage: () -> Unit,
-    onOpenQuality: () -> Unit
+    onOpenQuality: () -> Unit,
+    onOpenVideoCompress: () -> Unit
 ) {
     val scroll = rememberScrollState()
     Column(
@@ -112,7 +113,8 @@ fun HomeScreen(
             onOpenCategory = onOpenCategory,
             onOpenFileDup = onOpenFileDup,
             onOpenStorage = onOpenStorage,
-            onOpenQuality = onOpenQuality
+            onOpenQuality = onOpenQuality,
+            onOpenVideoCompress = onOpenVideoCompress
         )
         if (listNotice != null) NoticeBanner(listNotice, BannerTone.WARNING)
         if (videoNotice != null) NoticeBanner(videoNotice, BannerTone.INFO)
@@ -142,10 +144,11 @@ private fun QuickToolsCard(
     onOpenCategory: () -> Unit,
     onOpenFileDup: () -> Unit,
     onOpenStorage: () -> Unit,
-    onOpenQuality: () -> Unit
+    onOpenQuality: () -> Unit,
+    onOpenVideoCompress: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    SectionCard(title = "정리 도구", trailing = { Pill("DEV15", scheme.primaryContainer, scheme.onPrimaryContainer) }) {
+    SectionCard(title = "정리 도구", trailing = { Pill("DEV16", scheme.primaryContainer, scheme.onPrimaryContainer) }) {
         ToolEntry(
             title = "AI 사진 분류",
             subtitle = "온디바이스 · 인물 / 아이 후보 / 풍경 / 음식 / 문서 / 물건",
@@ -154,13 +157,19 @@ private fun QuickToolsCard(
             onClick = onOpenCategory
         )
         ToolEntry(
+            title = "동영상 압축",
+            subtitle = "대용량 동영상을 H.265로 압축해 새 파일로 보관",
+            badge = "NEW",
+            onClick = onOpenVideoCompress
+        )
+        ToolEntry(
             title = "B컷 · 스크린샷",
             subtitle = "흔들린·어두운 사진, 오래된 스크린샷 후보 찾기",
             onClick = onOpenQuality
         )
         ToolEntry(
             title = "용량 리포트",
-            subtitle = "월별 용량 차트 · 대용량 TOP 50 · 휴지통 이동",
+            subtitle = "월별 용량 차트 · 대용량 TOP 50 · 휴지통 이동 · 동영상 압축",
             onClick = onOpenStorage
         )
         ToolEntry(

@@ -107,6 +107,7 @@ fun CategoryScreen(
     onStart: () -> Unit,
     onCancel: () -> Unit,
     onToggle: (String) -> Unit,
+    onSelectAll: (List<String>) -> Unit,
     onClearSelection: () -> Unit,
     onTrash: (List<String>) -> Unit
 ) {
@@ -191,7 +192,9 @@ fun CategoryScreen(
             }
         }
         AnimatedVisibility(
-            visible = analyzed && !running && detail && selected.isNotEmpty(),
+            // DEV16: the bar stays visible in the detail view even with nothing selected, so
+            // "전체 선택" (current category filter) and "전체 해제" are always reachable.
+            visible = analyzed && !running && detail,
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -199,6 +202,8 @@ fun CategoryScreen(
             CategorySelectionBar(
                 selectedCount = selected.size,
                 selectedBytes = selectedBytes,
+                filteredCount = filtered.size,
+                onSelectAll = { onSelectAll(filtered.map { it.id }) },
                 onClear = onClearSelection,
                 onTrash = { onTrash(selected.toList()) }
             )
@@ -818,7 +823,7 @@ private fun ColumnScope.CategoryDetailView(
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         modifier = Modifier.fillMaxWidth().weight(1f),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 176.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -937,6 +942,8 @@ private fun PhotoGridCell(
 private fun CategorySelectionBar(
     selectedCount: Int,
     selectedBytes: Long,
+    filteredCount: Int,
+    onSelectAll: () -> Unit,
     onClear: () -> Unit,
     onTrash: () -> Unit
 ) {
@@ -954,14 +961,15 @@ private fun CategorySelectionBar(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "선택한 ${DisplayFormat.countLabel(selectedCount)}장",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = DisplayFormat.formatBytes(selectedBytes),
@@ -971,22 +979,44 @@ private fun CategorySelectionBar(
                     )
                 }
                 TextButton(
+                    onClick = onSelectAll,
+                    enabled = filteredCount > 0,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "전체 선택 (${DisplayFormat.countLabel(filteredCount)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+                TextButton(
                     onClick = onClear,
+                    enabled = selectedCount > 0,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text("전체 해제", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
-                Button(
-                    onClick = onTrash,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = scheme.tertiary,
-                        contentColor = scheme.onTertiary
-                    ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Text("휴지통 이동", fontWeight = FontWeight.Bold, maxLines = 1)
-                }
+            }
+            Button(
+                onClick = onTrash,
+                enabled = selectedCount > 0,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = scheme.tertiary,
+                    contentColor = scheme.onTertiary,
+                    disabledContainerColor = scheme.surfaceVariant,
+                    disabledContentColor = scheme.onSurfaceVariant
+                ),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = if (selectedCount > 0) "선택한 ${DisplayFormat.countLabel(selectedCount)}장 휴지통 이동" else "정리할 사진을 체크하세요",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Text(
                 text = "OS 확인창을 거쳐 휴지통으로 이동 · 30일 내 복구할 수 있습니다",

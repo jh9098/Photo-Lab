@@ -31,16 +31,20 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import com.photolab.personal.data.CompressOutcome
+import com.photolab.personal.data.CompressPhase
 import com.photolab.personal.data.AssetDisplayMeta
 import com.photolab.personal.data.CategoryCache
 import com.photolab.personal.data.CategoryPhoto
 import com.photolab.personal.data.CollectionChangePolicy
 import com.photolab.personal.data.DisplayFormat
+import com.photolab.personal.data.DupFileCategory
 import com.photolab.personal.data.ExactAnalyzer
 import com.photolab.personal.data.ExactResult
 import com.photolab.personal.data.FileDupCore
@@ -62,10 +66,14 @@ import com.photolab.personal.data.QualityAnalyzer
 import com.photolab.personal.data.QualityItem
 import com.photolab.personal.data.SnapshotBackup
 import com.photolab.personal.data.StorageItem
+import com.photolab.personal.data.StorageStatsCore
 import com.photolab.personal.data.StorageStatsLoader
 import com.photolab.personal.data.TrashPolicy
 import com.photolab.personal.data.TrashQueueState
 import com.photolab.personal.data.VideoAnalyzer
+import com.photolab.personal.data.VideoCompressor
+import com.photolab.personal.data.VideoCompressPreset
+import com.photolab.personal.data.VideoMeta
 import com.photolab.personal.data.VideoResult
 import com.photolab.personal.data.VisualAnalyzer
 import com.photolab.personal.data.VisualResult
@@ -80,6 +88,7 @@ import com.photolab.personal.ui.QualityScreen
 import com.photolab.personal.ui.ResultsScreen
 import com.photolab.personal.ui.SettingsScreen
 import com.photolab.personal.ui.StorageReportScreen
+import com.photolab.personal.ui.VideoCompressScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -91,7 +100,7 @@ import java.io.ByteArrayOutputStream
 enum class ScanStage { IDLE, INDEXING, HASHING, PREPARING_VISUAL, VISUAL, VIDEO, DONE, CANCELLED, FAILED }
 
 // Tool screens opened from the home tab (full-screen subscreens above the 3-tab layout).
-enum class ToolScreen { FILE_DUP, STORAGE, QUALITY, CATEGORY }
+enum class ToolScreen { FILE_DUP, STORAGE, QUALITY, CATEGORY, VIDEO_COMPRESS }
 
 class MainActivity : ComponentActivity() {
     private var scope by mutableStateOf(PhotoScope.DENIED)
@@ -168,6 +177,18 @@ class MainActivity : ComponentActivity() {
     private var categorySelected by mutableStateOf<Set<String>>(emptySet())
     private var categoryNotice by mutableStateOf<String?>(null)
     private var categoryJob: Job? = null
+
+    // 5) DEV16 offline video compression (Media3 Transformer → new file under Movies/PhotoLabCompressed/)
+    private var vcItem by mutableStateOf<StorageItem?>(null)
+    private var vcMeta by mutableStateOf<VideoMeta?>(null)
+    private var vcMetaLoading by mutableStateOf(false)
+    private var vcPreset by mutableStateOf(VideoCompressPreset.BALANCED_1080P)
+    private var vcPhase by mutableStateOf(CompressPhase.IDLE)
+    private var vcProgress by mutableStateOf(0)
+    private var vcOutcome by mutableStateOf<CompressOutcome?>(null)
+    private var vcError by mutableStateOf<String?>(null)
+    private var vcOriginalTrashed by mutableStateOf(false)
+    private var vcJob: Job? = null
 
     // Shared OS trash queue for the storage report / B-cut screens (MediaStore.createTrashRequest)
     private var toolPendingTrash: List<String>? = null
@@ -375,9 +396,25 @@ class MainActivity : ComponentActivity() {
             categoryPhotos = emptyList()
             categorySelected = emptySet()
             categoryCounts = emptyMap()
+            vcJob?.cancel()
+            vcItem = null
+            vcMeta = null
+            resetVideoCompressState()
         }
         scope = next
-        videoGranted = videoAllowed()
+        val nextVideo = videoAllowed()
+        val videoChanged = nextVideo != videoGranted
+        if (videoChanged) {
+            // DEV16: video permission changed → drop the cached storage report so videos are re-read.
+            storageLoaded = false
+            storageItems = emptyList()
+            storageSelected = emptySet()
+        }
+        videoGranted = nextVideo
+        // Coming back from a permission dialog while a storage-based tool is open → reload right away.
+        if ((scopeChanged || videoChanged) && (tool == ToolScreen.STORAGE || tool == ToolScreen.VIDEO_COMPRESS)) {
+            loadStorage(force = true)
+        }
         if (SessionPolicy.clearsVisibleResults(next)) {
             groups = emptyList()
             meta = emptyMap()
@@ -500,6 +537,8 @@ class MainActivity : ComponentActivity() {
                                         onCancelScan = { fileJob?.cancel() },
                                         onSetKeep = { group, uri -> setFileKeep(group, uri) },
                                         onToggleCheck = { group, uri -> toggleFileCheck(group, uri) },
+                                        onSelectAllNonKeep = { uris -> selectFileNonKeep(uris) },
+                                        onClearSelection = { if (!fileScanning) fileChecked = emptySet() },
                                         onDeleteConfirmed = { uris -> deleteConfirmedFiles(uris) }
                                     )
                                     ToolScreen.STORAGE -> StorageReportScreen(
@@ -513,7 +552,11 @@ class MainActivity : ComponentActivity() {
                                         onBack = { tool = null },
                                         onReload = { loadStorage(force = true) },
                                         onToggle = { key -> toggleStorageSelected(key) },
-                                        onTrash = { keys -> requestToolTrash(ToolScreen.STORAGE, keys) }
+                                        onSelectAll = { keys -> selectStorageAll(keys) },
+                                        onClearSelection = { storageSelected = emptySet() },
+                                        onTrash = { keys -> requestToolTrash(ToolScreen.STORAGE, keys) },
+                                        onCompressVideo = { key -> openVideoCompressTarget(key) },
+                                        onOpenVideoCompress = { openVideoCompressList() }
                                     )
                                     ToolScreen.QUALITY -> QualityScreen(
                                         hasPhotoAccess = scope != PhotoScope.DENIED,
@@ -531,6 +574,8 @@ class MainActivity : ComponentActivity() {
                                         onStart = { startQualityAnalysis() },
                                         onCancel = { qualityJob?.cancel() },
                                         onToggle = { key -> toggleQualitySelected(key) },
+                                        onSelectAll = { keys -> selectQualityAll(keys) },
+                                        onClearSelection = { qualitySelected = emptySet() },
                                         onTrash = { keys -> requestToolTrash(ToolScreen.QUALITY, keys) }
                                     )
                                     ToolScreen.CATEGORY -> CategoryScreen(
@@ -550,8 +595,35 @@ class MainActivity : ComponentActivity() {
                                         onStart = { startCategoryAnalysis() },
                                         onCancel = { categoryJob?.cancel() },
                                         onToggle = { id -> toggleCategorySelected(id) },
+                                        onSelectAll = { ids -> selectCategoryAll(ids) },
                                         onClearSelection = { categorySelected = emptySet() },
                                         onTrash = { ids -> requestToolTrash(ToolScreen.CATEGORY, ids) }
+                                    )
+                                    ToolScreen.VIDEO_COMPRESS -> VideoCompressScreen(
+                                        loading = storageLoading,
+                                        videoGranted = videoGranted,
+                                        videos = remember(storageItems) { storageItems.filter { it.isVideo }.sortedByDescending { it.bytes }.take(StorageStatsCore.TOP_LIMIT) },
+                                        selected = vcItem,
+                                        meta = vcMeta,
+                                        metaLoading = vcMetaLoading,
+                                        preset = vcPreset,
+                                        phase = vcPhase,
+                                        progress = vcProgress,
+                                        outcome = vcOutcome,
+                                        errorMessage = vcError,
+                                        originalTrashed = vcOriginalTrashed,
+                                        trashMessage = if (toolTrashKind == ToolScreen.VIDEO_COMPRESS) toolTrashMessage else null,
+                                        trashTone = toolTrashTone,
+                                        notice = storageNotice,
+                                        noticeTone = storageNoticeTone,
+                                        onBack = { if (vcPhase != CompressPhase.RUNNING) tool = null },
+                                        onPickAnother = { if (vcPhase != CompressPhase.RUNNING) clearVideoCompressTarget() },
+                                        onRequestVideoPermission = { askVideo() },
+                                        onSelectVideo = { item -> selectVideoCompressTarget(item) },
+                                        onSelectPreset = { option -> if (vcPhase != CompressPhase.RUNNING && vcPhase != CompressPhase.DONE) vcPreset = option },
+                                        onStart = { startVideoCompress() },
+                                        onCancel = { vcJob?.cancel() },
+                                        onTrashOriginal = { vcItem?.let { requestToolTrash(ToolScreen.VIDEO_COMPRESS, listOf(it.key)) } }
                                     )
                                 }
                             } else when (tab) {
@@ -580,7 +652,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenFileDup = { openTool(ToolScreen.FILE_DUP) },
                                     onOpenStorage = { openTool(ToolScreen.STORAGE) },
                                     onOpenQuality = { openTool(ToolScreen.QUALITY) },
-                                    onOpenCategory = { openTool(ToolScreen.CATEGORY) }
+                                    onOpenCategory = { openTool(ToolScreen.CATEGORY) },
+                                    onOpenVideoCompress = { openVideoCompressList() }
                                 )
                                 1 -> ResultsScreen(
                                     scope = scope,
@@ -762,6 +835,10 @@ class MainActivity : ComponentActivity() {
                 categoryNotice = null
                 loadCategoryCache()
             }
+            ToolScreen.VIDEO_COMPRESS -> {
+                storageNotice = null
+                loadStorage(force = false)
+            }
         }
     }
 
@@ -852,6 +929,16 @@ class MainActivity : ComponentActivity() {
         fileChecked = if (uri in fileChecked) fileChecked - uri else fileChecked + uri
     }
 
+    // DEV16: one-tap "보존 유지 · 나머지 전체 선택". The requested URIs are intersected with the pure
+    // selectAllNonKeep set of every group, so a kept file (or a stale/non-member URI) can never be checked.
+    private fun selectFileNonKeep(uris: List<String>) {
+        if (fileScanning) return
+        val keepOf: (FileDupGroup) -> String = { FileDupCore.keepUri(it, fileKeep) }
+        val allowed = FileDupCore.selectAllNonKeep(fileGroups, DupFileCategory.ALL, keepOf)
+        val safe = uris.filter { it in allowed }
+        if (safe.isNotEmpty()) fileChecked = (fileChecked + safe).toSet()
+    }
+
     // Called only after the two warning dialogs in FileDupScreen. Deletes only the confirmed, checked, non-kept URIs.
     private fun deleteConfirmedFiles(uris: List<String>) {
         if (uris.isEmpty() || fileScanning) return
@@ -892,7 +979,8 @@ class MainActivity : ComponentActivity() {
     private fun loadStorage(force: Boolean) {
         if (storageLoading) return
         if (storageLoaded && !force) return
-        if (scope == PhotoScope.DENIED) {
+        val videoOnly = tool == ToolScreen.VIDEO_COMPRESS && videoGranted
+        if (scope == PhotoScope.DENIED && !videoOnly) {
             storageNoticeTone = BannerTone.WARNING
             storageNotice = "사진 접근 권한을 허용하면 용량 리포트를 볼 수 있습니다"
             storageItems = emptyList()
@@ -909,6 +997,9 @@ class MainActivity : ComponentActivity() {
                 if (scope == PhotoScope.PARTIAL) {
                     storageNoticeTone = BannerTone.INFO
                     storageNotice = "선택한 사진만 집계됩니다 · 전체 사진은 모든 사진 접근 권한이 필요합니다"
+                } else if (scope == PhotoScope.DENIED) {
+                    storageNoticeTone = BannerTone.INFO
+                    storageNotice = "동영상만 집계됩니다 · 사진은 사진 접근 권한이 필요합니다"
                 } else if (videoGranted) {
                     storageNoticeTone = BannerTone.INFO
                     storageNotice = "동영상 접근 권한이 허용되어 사진과 동영상을 함께 집계했습니다"
@@ -926,6 +1017,13 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleStorageSelected(key: String) {
         storageSelected = if (key in storageSelected) storageSelected - key else storageSelected + key
+    }
+
+    // DEV16: select every key of the current visible list (TOP 50), merging with existing checks.
+    private fun selectStorageAll(keys: List<String>) {
+        val valid = storageItems.map { it.key }.toSet()
+        val add = keys.filter { it in valid }
+        if (add.isNotEmpty()) storageSelected = (storageSelected + add).toSet()
     }
 
     // 3) B-cut analysis: sharpness/brightness heuristic + old screenshots (no ML model)
@@ -963,6 +1061,13 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleQualitySelected(key: String) {
         qualitySelected = if (key in qualitySelected) qualitySelected - key else qualitySelected + key
+    }
+
+    // DEV16: select every candidate of the current filter list (merges with other filters' checks).
+    private fun selectQualityAll(keys: List<String>) {
+        val valid = qualityItems.map { it.key }.toSet()
+        val add = keys.filter { it in valid }
+        if (add.isNotEmpty()) qualitySelected = (qualitySelected + add).toSet()
     }
 
     // 4) DEV14 on-device AI photo classification (bundled ML Kit models, fully offline)
@@ -1052,6 +1157,122 @@ class MainActivity : ComponentActivity() {
         categorySelected = if (id in categorySelected) categorySelected - id else categorySelected + id
     }
 
+    // DEV16: select every photo of the current category filter (merges with checks from other categories).
+    private fun selectCategoryAll(ids: List<String>) {
+        val valid = categoryPhotos.map { it.id }.toSet()
+        val add = ids.filter { it in valid }
+        if (add.isNotEmpty()) categorySelected = (categorySelected + add).toSet()
+    }
+
+    // ---- DEV16 offline video compression (Media3 Transformer → new file under Movies/PhotoLabCompressed/) ----
+
+    private fun resetVideoCompressState() {
+        vcPhase = CompressPhase.IDLE
+        vcProgress = 0
+        vcOutcome = null
+        vcError = null
+        vcOriginalTrashed = false
+        vcMetaLoading = false
+    }
+
+    // Opens the video compression screen on the large-video picker (home tab / storage report button).
+    private fun openVideoCompressList() {
+        if (vcPhase == CompressPhase.RUNNING) {
+            tool = ToolScreen.VIDEO_COMPRESS
+            return
+        }
+        vcItem = null
+        vcMeta = null
+        resetVideoCompressState()
+        openTool(ToolScreen.VIDEO_COMPRESS)
+    }
+
+    // Opens the video compression screen directly on one large video ("압축" chip on a storage TOP row).
+    private fun openVideoCompressTarget(key: String) {
+        if (vcPhase == CompressPhase.RUNNING) {
+            tool = ToolScreen.VIDEO_COMPRESS
+            return
+        }
+        val item = storageItems.firstOrNull { it.key == key && it.isVideo }
+        openTool(ToolScreen.VIDEO_COMPRESS)
+        if (item != null) selectVideoCompressTarget(item) else clearVideoCompressTarget()
+    }
+
+    private fun selectVideoCompressTarget(item: StorageItem) {
+        if (vcPhase == CompressPhase.RUNNING) return
+        vcItem = item
+        vcMeta = null
+        resetVideoCompressState()
+        if (toolQueue == null) toolTrashMessage = null
+        val uri = toolKeyToUri(item.key) ?: return
+        vcMetaLoading = true
+        lifecycleScope.launch {
+            val probed = withContext(Dispatchers.IO) { VideoCompressor(applicationContext).probe(uri) }
+            if (vcItem?.key == item.key) {
+                vcMeta = probed
+                vcMetaLoading = false
+            }
+        }
+    }
+
+    private fun clearVideoCompressTarget() {
+        if (vcPhase == CompressPhase.RUNNING) return
+        vcItem = null
+        vcMeta = null
+        resetVideoCompressState()
+        if (toolQueue == null) {
+            toolTrashMessage = null
+            toolTrashKind = null
+        }
+    }
+
+    // Transcodes into a NEW file. The original video stays untouched here; moving it to the trash is the
+    // separate "원본 휴지통 이동" OS request below.
+    private fun startVideoCompress() {
+        if (vcPhase == CompressPhase.RUNNING) return
+        val item = vcItem ?: return
+        val uri = toolKeyToUri(item.key)
+        if (uri == null) {
+            vcPhase = CompressPhase.FAILED
+            vcError = "동영상을 찾을 수 없습니다"
+            return
+        }
+        val key = item.key
+        val preset = vcPreset
+        vcPhase = CompressPhase.RUNNING
+        vcProgress = 0
+        vcOutcome = null
+        vcError = null
+        vcOriginalTrashed = false
+        toolTrashMessage = null
+        vcJob = lifecycleScope.launch {
+            try {
+                val result = VideoCompressor(applicationContext).compress(uri, item.name, preset) { p ->
+                    if (vcItem?.key == key) vcProgress = p
+                }
+                if (vcItem?.key == key) {
+                    vcOutcome = result
+                    vcProgress = 100
+                    vcPhase = CompressPhase.DONE
+                    // Refresh the storage list in the background so the new compressed file shows up.
+                    storageLoaded = false
+                    loadStorage(force = true)
+                }
+            } catch (e: CancellationException) {
+                if (vcItem?.key == key && vcPhase == CompressPhase.RUNNING) {
+                    vcPhase = CompressPhase.CANCELLED
+                    vcProgress = 0
+                }
+                throw e
+            } catch (e: Exception) {
+                if (vcItem?.key == key) {
+                    vcPhase = CompressPhase.FAILED
+                    vcError = VideoCompressor.describeError(e)
+                }
+            }
+        }
+    }
+
     // Shared OS trash flow for tool screens (keys are "i:volume:id" for photos, "v:volume:id" for videos)
 
     private fun toolKeyToUri(key: String): Uri? {
@@ -1137,6 +1358,14 @@ class MainActivity : ComponentActivity() {
                     lifecycleScope.launch {
                         withContext(Dispatchers.IO) { runCatching { CategoryCache.save(applicationContext, snapshot) } }
                     }
+                }
+            }
+            ToolScreen.VIDEO_COMPRESS -> {
+                val originalKey = vcItem?.key
+                if (originalKey != null && originalKey in removed) {
+                    vcOriginalTrashed = true
+                    storageItems = storageItems.filter { it.key !in removed }
+                    storageSelected = storageSelected - removed
                 }
             }
             else -> {}

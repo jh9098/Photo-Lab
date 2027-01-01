@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
  namespace = "com.photolab.personal"
  compileSdk = 35
- defaultConfig { applicationId = "com.photolab.personal"; minSdk = 29; targetSdk = 35; versionCode = 15; versionName = "0.1.0-dev15"
+ defaultConfig { applicationId = "com.photolab.personal"; minSdk = 29; targetSdk = 35; versionCode = 16; versionName = "0.1.0-dev16"
   // DEV15: S25 (arm64-v8a) only — drop x86/x86_64/armeabi-v7a native libraries to shrink the debug APK.
   ndk { abiFilters += listOf("arm64-v8a") }
  }
@@ -26,5 +26,10 @@ dependencies {
  // Their transitive manifests declare INTERNET / ACCESS_NETWORK_STATE; AndroidManifest.xml removes both.
  implementation("com.google.mlkit:image-labeling:17.0.9")
  implementation("com.google.mlkit:face-detection:16.1.7")
+ // DEV16: offline video compression (Media3 Transformer). Its transitive manifests only add
+ // ACCESS_NETWORK_STATE (no INTERNET), already removed in AndroidManifest.xml.
+ implementation("androidx.media3:media3-transformer:1.5.1")
+ implementation("androidx.media3:media3-effect:1.5.1")
+ implementation("androidx.media3:media3-common:1.5.1")
  testImplementation("junit:junit:4.13.2")
 }
